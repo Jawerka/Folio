@@ -1,0 +1,44 @@
+name: folio
+description: Desktop roleplay studio with project-scoped stories and lore.
+publish_to: none
+version: 1.0.0+10
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  archive: ^4.0.9
+  file_selector: ^1.1.0
+  flutter_markdown: ^0.7.7+1
+  flutter_secure_storage: ^9.2.4
+  path: ^1.9.1
+  uuid: ^4.5.3
+  leap_sliver_list: 0.6.0
+dev_dependencies:
+  file_selector_platform_interface: ^2.7.0
+  integration_test:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/lyra.jpg
+    - assets/observatory.jpg
+    - assets/fonts/Inter-LICENSE.txt
+    - assets/fonts/Spectral-LICENSE.txt
+
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter.ttf
+    - family: Spectral
+      fonts:
+        - asset: assets/fonts/Spectral-Regular.ttf
+        - asset: assets/fonts/Spectral-Italic.ttf
+          style: italic
+        - asset: assets/fonts/Spectral-SemiBold.ttf
+          weight: 600
