@@ -6,6 +6,45 @@ String str(dynamic v) => v is String ? v : '';
 List<Json> rows(dynamic v) =>
     v is List ? v.whereType<Map>().map((e) => Json.from(e)).toList() : [];
 
+class PlayerPersona {
+  const PlayerPersona(this.id, this.name, this.bio, {this.archived = false});
+  final String id, name, bio;
+  final bool archived;
+
+  factory PlayerPersona.from(Json j) => PlayerPersona(
+    j['id'] as String,
+    j['name'] as String,
+    str(j['bio']),
+    archived: j['archived'] == true,
+  );
+  Json toJson() => {
+    'id': id,
+    'name': name,
+    'bio': bio,
+    if (archived) 'archived': true,
+  };
+}
+
+class PersonaBook {
+  PersonaBook(this.profiles, this.originalId, this.defaultId);
+  final List<PlayerPersona> profiles;
+  final String originalId, defaultId;
+  PlayerPersona? lookup(String id) =>
+      profiles.where((p) => p.id == id).firstOrNull;
+  PlayerPersona get original => lookup(originalId)!;
+  PlayerPersona get defaultProfile => lookup(defaultId)!;
+  factory PersonaBook.from(Json j) => PersonaBook(
+    rows(j['profiles']).map(PlayerPersona.from).toList(),
+    j['originalId'] as String,
+    j['defaultId'] as String,
+  );
+  Json toJson() => {
+    'profiles': profiles.map((p) => p.toJson()).toList(),
+    'originalId': originalId,
+    'defaultId': defaultId,
+  };
+}
+
 class Character {
   Character(this.data);
   final Json data;
@@ -74,11 +113,13 @@ class Turn {
     DateTime? time,
     this.imageOnly = false,
     this.previousText,
+    this.author,
   }) : files = files ?? [],
        time = time ?? DateTime.now();
   final String role;
   String text;
   String? previousText;
+  String? author;
   final bool imageOnly;
   final List<Attachment> files;
   final DateTime time;
@@ -95,12 +136,14 @@ class Turn {
                 .toList()
           : files,
       previousText: j['previousText'] as String?,
+      author: j['author'] as String?,
       imageOnly: legacy || j['imageOnly'] == true,
       time: DateTime.parse(str(j['time'])).toLocal(),
     );
   }
   Json toJson() => {
     'role': role,
+    if (author != null) 'author': author,
     'imageOnly': imageOnly,
     if (previousText != null) 'previousText': previousText,
     'text': text,
@@ -136,6 +179,7 @@ class Story {
     this.turns, {
     List<FactBatch>? memory,
     this.summary,
+    this.persona,
   }) : memory = memory ?? [];
   final List<FactBatch> memory;
   int get covered => memory.isEmpty ? 0 : memory.last.end;
@@ -143,6 +187,7 @@ class Story {
   String title;
   List<Turn> turns;
   StorySummary? summary;
+  PlayerPersona? persona;
   bool get canCompress => turns.length - 2 > (summary?.end ?? 1);
   List<Turn> contextTurns(int end) {
     final saved = summary;
@@ -171,10 +216,14 @@ class Story {
       turns,
       memory: rows(j['memory']).map(FactBatch.from).toList(),
       summary: summary,
+      persona: j['persona'] is Map
+          ? PlayerPersona.from(Json.from(j['persona']))
+          : null,
     );
   }
   Json toJson() => {
     'title': title,
+    if (persona != null) 'persona': persona!.toJson(),
     'turns': turns.map((t) => t.toJson()).toList(),
     if (summary != null) 'summary': summary!.toJson(),
     'memory': memory.map((b) => b.toJson()).toList(),
@@ -281,6 +330,7 @@ class Preferences {
 
   double font = 16;
   bool nativeVideo = true;
+  bool writingTools = false, autoSuggest = false;
   final connections = <String, Connection>{
     'local': Connection('http://192.168.88.37:8989/v1', ''),
     'openai': Connection('https://api.openai.com/v1', 'gpt-4o'),
@@ -295,6 +345,8 @@ class Preferences {
     'sdUrl': sdUrl,
     'font': font,
     'nativeVideo': nativeVideo,
+    'writingTools': writingTools,
+    'autoSuggest': autoSuggest,
     'projectId': projectId,
     'storyId': storyId,
     'connections': connections.map((k, v) => MapEntry(k, v.toJson())),
@@ -310,6 +362,8 @@ class Preferences {
     s.sdUrl = j['sdUrl'] ?? s.sdUrl;
     s.font = (j['font'] as num? ?? 16).clamp(13, 24).toDouble();
     s.nativeVideo = j['nativeVideo'] != false;
+    s.writingTools = j['writingTools'] == true;
+    s.autoSuggest = j['autoSuggest'] == true;
     s.projectId = str(j['projectId']);
     s.storyId = str(j['storyId']);
     for (final e in s.connections.entries) {

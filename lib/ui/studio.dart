@@ -18,11 +18,15 @@ import '../core/models.dart';
 import '../core/store.dart';
 import 'design.dart';
 import 'settings.dart';
+import 'personas.dart';
+import 'text_dialog.dart';
+import 'text_editor.dart';
 part 'conversation.dart';
 part 'library_views.dart';
 part 'memory_view.dart';
 part 'post_actions.dart';
 part 'chat_summary.dart';
+part 'writing_assist.dart';
 
 enum Section { chat, world, lore, gallery, memory }
 
@@ -60,6 +64,9 @@ class _StudioState extends State<Studio> {
   final historyItems = ListController(),
       measureHistory = HistoryPrecalculation();
   final responseText = ValueNotifier('');
+  final suggestion = ValueNotifier('');
+  String get ghostText => suggestion.value;
+  Api? suggestionRequest;
   final drafts = <String, String>{}, pending = <String, List<Attachment>>{};
   bool inspector = true;
   bool relocating = false, memoryBusy = false, removingProject = false;
@@ -132,7 +139,10 @@ class _StudioState extends State<Studio> {
   void didUpdateWidget(Studio old) {
     super.didUpdateWidget(old);
     cachedPlan = null;
-    if (!identical(old.settings, prefs)) unawaited(syncConnection());
+    if (!identical(old.settings, prefs)) {
+      discardSuggestion();
+      unawaited(syncConnection());
+    }
   }
 
   late int documentCount = lib.documents(project).length;
@@ -157,10 +167,14 @@ class _StudioState extends State<Studio> {
           lib.newStory(project, 'Новая история', prefs.player);
     }
     unawaited(syncConnection());
+    editor.addListener(onDraftChanged);
   }
 
   @override
   void dispose() {
+    discardSuggestion();
+    suggestion.dispose();
+    editor.removeListener(onDraftChanged);
     running?.close();
     editor.dispose();
     scroll.dispose();
@@ -245,6 +259,7 @@ class _StudioState extends State<Studio> {
   }
 
   void choose(Project next, Story nextStory) {
+    discardSuggestion();
     if (selectedProject != null) drafts[draftKey] = editor.text;
     refresh(() {
       armedForDeletion = null;
@@ -262,6 +277,7 @@ class _StudioState extends State<Studio> {
   }
 
   void clearSelection() {
+    discardSuggestion();
     selectedProject = null;
     selectedStory = null;
     armedForDeletion = null;
@@ -273,6 +289,7 @@ class _StudioState extends State<Studio> {
   }
 
   void showSection(Section next) {
+    discardSuggestion();
     refresh(() {
       armedForDeletion = null;
       section = next;
@@ -287,6 +304,9 @@ class _StudioState extends State<Studio> {
       builder: (_) => SettingsPanel(
         prefs,
         connectionFirst: network,
+        managePlayers: busy
+            ? null
+            : () => guard(() => playerPicker(forStory: false)),
         folder: () => lib.projectsDir.path,
         changeFolder: busy ? null : () => guard(changeFolder),
       ),
@@ -296,6 +316,20 @@ class _StudioState extends State<Studio> {
       result.storyId = selectedStory?.id ?? '';
       widget.onSettings(result);
     }
+  }
+
+  Future<void> playerPicker({bool forStory = true}) async {
+    discardSuggestion();
+    final scene = forStory ? selectedStory : null, owner = selectedProject;
+    final next = await showDialog<PlayerPersona>(
+      context: context,
+      builder: (_) => PersonaPicker(lib, story: scene),
+    );
+    if (!mounted) return;
+    if (next != null && owner != null && scene != null) {
+      lib.bindPlayer(owner, scene, next);
+    }
+    refresh();
   }
 
   String sectionName(Section s) => switch (s) {
@@ -467,14 +501,10 @@ class _StudioState extends State<Studio> {
                     ),
                   const SizedBox(height: 8),
                   Divider(color: context.line),
-                  NavItem(
-                    Icons.tune_rounded,
-                    t('Настройки', 'Settings'),
-                    () {
-                      scaffold.currentState?.closeDrawer();
-                      guard(settings);
-                    },
-                  ),
+                  NavItem(Icons.tune_rounded, t('Настройки', 'Settings'), () {
+                    scaffold.currentState?.closeDrawer();
+                    guard(settings);
+                  }),
                 ],
               ),
             ),
@@ -484,7 +514,7 @@ class _StudioState extends State<Studio> {
     );
   }
 
-  Widget dossier() {
+  Widget dossier({bool inDrawer = false}) {
     final docs = documentCount;
     return ColoredBox(
       color: context.panel,
@@ -504,6 +534,12 @@ class _StudioState extends State<Studio> {
                   ),
                 ),
               ),
+              if (inDrawer)
+                ToolIcon(
+                  Icons.close,
+                  t('Закрыть досье', 'Close dossier'),
+                  () => scaffold.currentState?.closeEndDrawer(),
+                ),
             ],
           ),
           const SizedBox(height: 22),
@@ -545,7 +581,7 @@ class _StudioState extends State<Studio> {
               child: Text(
                 project.character.expand(
                   project.character.description,
-                  prefs.player,
+                  lib.playerFor(story).name,
                 ),
                 maxLines: 5,
                 overflow: TextOverflow.ellipsis,
@@ -675,6 +711,21 @@ class _StudioState extends State<Studio> {
               ],
             ),
           ),
+          Tooltip(
+            message: t('Герой игрока', 'Player character'),
+            child: TextButton.icon(
+              onPressed: busy ? null : () => guard(playerPicker),
+              icon: const Icon(Icons.person_outline_rounded, size: 17),
+              label: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 130),
+                child: Text(
+                  lib.playerFor(story).name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ),
           ToolIcon(
             Icons.folder_open_outlined,
             t('Открыть папку приключения', 'Open adventure folder'),
@@ -705,7 +756,18 @@ class _StudioState extends State<Studio> {
       return Scaffold(
         key: scaffold,
         drawer: compact ? Drawer(width: 246, child: sidebar()) : null,
-        endDrawer: wide ? null : Drawer(width: 278, child: dossier()),
+        endDrawer: wide
+            ? null
+            : Drawer(
+                width: 278,
+                child: CallbackShortcuts(
+                  bindings: {
+                    const SingleActivator(LogicalKeyboardKey.escape): () =>
+                        scaffold.currentState?.closeEndDrawer(),
+                  },
+                  child: Focus(autofocus: true, child: dossier(inDrawer: true)),
+                ),
+              ),
         body: Row(
           children: [
             if (!compact) ...[

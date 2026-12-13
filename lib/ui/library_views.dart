@@ -227,13 +227,35 @@ extension _LibraryViews on _StudioState {
   }
 
   Future<void> addStory() async {
+    final book = lib.personas;
+    var player = book.defaultProfile;
     final name = await askText(
       context,
       t('Новая история', 'New story'),
       t('Название истории', 'Story title'),
+      belowField: DropdownButtonFormField<PlayerPersona>(
+        initialValue: player,
+        isExpanded: true,
+        decoration: InputDecoration(
+          labelText: t('Герой игрока', 'Player character'),
+        ),
+        items: [
+          for (final p in book.profiles.where((p) => !p.archived))
+            DropdownMenuItem(
+              value: p,
+              child: Text(p.name, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: (p) {
+          if (p != null) player = p;
+        },
+      ),
     );
     if (name != null) {
-      choose(project, lib.newStory(project, name, prefs.player));
+      choose(
+        project,
+        lib.newStory(project, name, prefs.player, asPlayer: player),
+      );
     }
   }
 
@@ -396,13 +418,14 @@ extension _LibraryViews on _StudioState {
         final first = scene.turns.firstOrNull;
         if (scene.turns.length == 1 &&
             first?.role == 'assistant' &&
-            first!.text == old.expand(old.greeting, prefs.player) &&
+            first!.text ==
+                old.expand(old.greeting, lib.playerFor(scene).name) &&
             old.greeting != updated.greeting) {
           amend(
             project,
             scene,
             first,
-            updated.expand(updated.greeting, prefs.player),
+            updated.expand(updated.greeting, lib.playerFor(scene).name),
           );
         }
       }
@@ -594,14 +617,14 @@ extension _LibraryViews on _StudioState {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextFormField(
+                ExpandableFormField(
                   enabled: !constant,
-                  initialValue: keys,
-                  decoration: InputDecoration(
-                    labelText: t(
-                      'Ключевые слова через запятую',
-                      'Keywords, separated by commas',
-                    ),
+                  initial: keys,
+                  minLines: 1,
+                  maxLines: 3,
+                  label: t(
+                    'Ключевые слова через запятую',
+                    'Keywords, separated by commas',
                   ),
                   onChanged: (v) => keys = v,
                   validator: (v) =>
@@ -616,16 +639,11 @@ extension _LibraryViews on _StudioState {
                   value: constant,
                   onChanged: (v) => update(() => constant = v),
                 ),
-                TextFormField(
-                  initialValue: content,
+                ExpandableFormField(
+                  initial: content,
                   minLines: 4,
                   maxLines: 9,
-                  decoration: InputDecoration(
-                    labelText: t(
-                      'Что добавить в контекст',
-                      'What to add to context',
-                    ),
-                  ),
+                  label: t('Что добавить в контекст', 'What to add to context'),
                   onChanged: (v) => content = v,
                   validator: (v) => v == null || v.trim().isEmpty
                       ? t('Введите текст', 'Enter text')
@@ -634,6 +652,7 @@ extension _LibraryViews on _StudioState {
               ],
             ),
           ),
+          width: 1000,
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(c),

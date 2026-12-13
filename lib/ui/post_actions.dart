@@ -27,6 +27,7 @@ extension _PostActions on _StudioState {
   }
 
   void amend(Project owner, Story scene, Turn turn, String text) {
+    if (selectedStory == scene) discardSuggestion();
     final index = scene.turns.indexOf(turn);
     if (index < 0) throw StateError('Message moved');
     final previous = turn.text, oldMemory = List.of(scene.memory);

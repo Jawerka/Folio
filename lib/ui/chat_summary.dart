@@ -10,6 +10,7 @@ extension _ChatSummary on _StudioState {
   }
 
   void saveSummary(Project owner, Story scene, StorySummary value) {
+    if (selectedStory == scene) discardSuggestion();
     final old = scene.summary;
     scene.summary = value;
     try {

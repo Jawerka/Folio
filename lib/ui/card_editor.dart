@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/models.dart';
 import '../core/assistant_tasks.dart';
 import 'design.dart';
+import 'text_editor.dart';
 
 class CardEditor extends StatefulWidget {
   const CardEditor({
@@ -144,22 +145,29 @@ class _CardEditorState extends State<CardEditor> {
                 str(draft[e.key]).isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
-                child: TextFormField(
-                  key: ValueKey('${e.key}:$revision'),
-                  initialValue: str(draft[e.key]),
-                  enabled: !working,
-                  minLines: e.key == 'description' ? 3 : 1,
-                  maxLines: e.key == 'name' ? 1 : 7,
-                  decoration: InputDecoration(labelText: e.value),
-                  onChanged: (v) => draft[e.key] = v,
-                  validator: (v) => e.key == 'name' && (v ?? '').trim().isEmpty
-                      ? c.t('Введите имя', 'Enter a name')
-                      : null,
-                ),
+                child: e.key != 'name'
+                    ? CardMarkupField(
+                        key: ValueKey('${e.key}:$revision'),
+                        label: e.value,
+                        initial: str(draft[e.key]),
+                        enabled: !working,
+                        onChanged: (v) => draft[e.key] = v,
+                      )
+                    : TextFormField(
+                        key: ValueKey('${e.key}:$revision'),
+                        initialValue: str(draft[e.key]),
+                        enabled: !working,
+                        decoration: InputDecoration(labelText: e.value),
+                        onChanged: (v) => draft[e.key] = v,
+                        validator: (v) => (v ?? '').trim().isEmpty
+                            ? c.t('Введите имя', 'Enter a name')
+                            : null,
+                      ),
               ),
         ],
       ),
     ),
+    width: 1000,
     actions: [
       if (widget.onDelete != null)
         ToolIcon(

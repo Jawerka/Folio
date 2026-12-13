@@ -1,7 +1,7 @@
 name: folio
 description: Desktop roleplay studio with project-scoped stories and lore.
 publish_to: none
-version: 1.0.0+10
+version: 1.1.0+11
 environment:
   sdk: '>=3.12.0 <4.0.0'
 dependencies:
@@ -16,6 +16,9 @@ dependencies:
   path: ^1.9.1
   uuid: ^4.5.3
   leap_sliver_list: 0.6.0
+  flutter_widget_from_html_core: ^0.18.0
+  markdown: ^7.4.0
+  html: ^0.15.8
 dev_dependencies:
   file_selector_platform_interface: ^2.7.0
   integration_test:

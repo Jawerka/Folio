@@ -262,6 +262,7 @@ int tokenEstimate(String value) => (utf8.encode(value).length / 3).ceil();
 int turnEstimate(Turn t) =>
     6 +
     tokenEstimate(t.text) +
+    (t.author == null ? 0 : tokenEstimate('[${t.author}]\n')) +
     t.files.fold<int>(0, (n, f) => n + (f.video ? 4096 : 1024));
 
 class ContextPlan {
@@ -311,15 +312,22 @@ ContextPlan planContext(
   Preferences settings, {
   int? before,
   String draft = '',
+  String? playerTask,
 }) {
   if (!project.stories.contains(story)) {
     throw StateError('Story outside project');
   }
   final end = before ?? story.turns.length, character = project.character;
   final history = story.contextTurns(end);
+  final player = lib.playerFor(story);
   final compacted = story.summary != null && end >= story.summary!.end;
   final base = [
-    'Play ${character.name} in a collaborative fictional story. The player is ${settings.player}. Write only your character and the scene. Respond in the language of the latest player message. Default: ${settings.language}.',
+    if (playerTask == null)
+      'Play ${character.name} in a collaborative fictional story. The human plays ${player.name}. Write only your character and the scene. Respond in the language of the latest player message. Default: ${settings.language}.'
+    else
+      'You are the human player’s writing assistant. The player controls ${player.name}. The other character is ${character.name}. Use the card and the conversation as reference. Write only the player’s words or actions, in the voice of ${player.name}, without deciding the other character’s response. Match the language of the passage or recent scene unless the player requests another language. Default: ${settings.language}.',
+    if (player.bio.isNotEmpty)
+      'Player character — ${player.name}:\n${character.expand(player.bio, player.name)}',
     for (final key in [
       'description',
       'personality',
@@ -329,12 +337,13 @@ ContextPlan planContext(
       'post_history_instructions',
     ])
       if (str(character.data[key]).trim().isNotEmpty)
-        '$key:\n${character.expand(str(character.data[key]), settings.player)}',
+        '$key:\n${character.expand(str(character.data[key]), player.name)}',
     for (final f in lib.documents(project))
-      'World document — ${p.relative(f.path, from: lib.dir(project).path)}:\n${f.readAsStringSync()}',
+      'World document — ${p.relative(f.path, from: lib.dir(project).path)}:\n${character.expand(f.readAsStringSync(), player.name)}',
     for (final entry in activeLore(project, story, draft, before: end))
-      'World entry:\n${character.expand(entry.content, settings.player)}',
-    'Current story: ${story.title}. Continue the current conversation.',
+      'World entry:\n${character.expand(entry.content, player.name)}',
+    'Current story: ${story.title}.',
+    if (playerTask == null) 'Continue the current conversation.',
   ].join('\n\n');
   final facts = <String>{
     for (final scene in project.stories)
@@ -349,7 +358,10 @@ ContextPlan planContext(
   final factText = facts.isEmpty
       ? ''
       : '\n\nEstablished facts:\n${facts.join('\n')}';
-  final foundation = tokenEstimate(base) + 8,
+  final foundation =
+          tokenEstimate(base) +
+          8 +
+          (playerTask == null ? 0 : tokenEstimate(playerTask) + 6),
       factTokens = tokenEstimate(factText);
   final limit = settings.contextLimit, reserve = (limit ~/ 8).clamp(1, 2048);
   final budget = limit - reserve - foundation - factTokens;
@@ -377,7 +389,8 @@ ContextPlan planContext(
   // Reserve some room for relevant older events when the active story is long.
   while (first > 0) {
     final cost = turnEstimate(history[first - 1]);
-    if (!compacted &&
+    if (playerTask == null &&
+        !compacted &&
         first != history.length &&
         historyTokens + cost > recentBudget) {
       break;
@@ -405,7 +418,7 @@ ContextPlan planContext(
     for (var i = 0; i < stop; i++) {
       final turn = scene.turns[i];
       final record =
-          '[${scene.title} #${i + 1}] ${turn.role}: ${turn.text} ${turn.files.map((f) => f.label).join(', ')}';
+          '[${scene.title} #${i + 1}] ${turn.role == 'user' ? turn.author ?? lib.playerFor(scene).name : turn.role}: ${turn.text} ${turn.files.map((f) => f.label).join(', ')}';
       final lower = record.toLowerCase(),
           matched = keywords.where(lower.contains).toSet();
       for (final term in matched) {
@@ -563,9 +576,26 @@ Future<List<Json>> buildMessages(
   Story story,
   Preferences s, {
   int? before,
+  String draft = '',
+  String? playerTask,
 }) async {
-  final plan = planContext(lib, project, story, s, before: before);
+  final plan = planContext(
+    lib,
+    project,
+    story,
+    s,
+    before: before,
+    draft: draft,
+    playerTask: playerTask,
+  );
   if (!plan.fits) {
+    if (playerTask != null) {
+      throw StateError(
+        s.language == 'ru'
+            ? 'История и задание превышают окно модели. Сожмите контекст чата или сократите задание.'
+            : 'The story and writing request exceed the model window. Compress the chat or shorten the request.',
+      );
+    }
     if (story.summary != null &&
         (before ?? story.turns.length) >= story.summary!.end) {
       throw StateError(
@@ -583,9 +613,14 @@ Future<List<Json>> buildMessages(
   final out = <Json>[
     {'role': 'system', 'content': plan.system},
   ];
+  final activeName = lib.playerFor(story).name;
   for (final turn in plan.recent) {
+    final text =
+        turn.role == 'user' && turn.author != null && turn.author != activeName
+        ? '[${turn.author}]\n${turn.text}'
+        : turn.text;
     if (turn.files.isEmpty) {
-      out.add({'role': turn.role, 'content': turn.text});
+      out.add({'role': turn.role, 'content': text});
       continue;
     }
     final parts = <Json>[];
@@ -596,14 +631,15 @@ Future<List<Json>> buildMessages(
       'type': 'text',
       'text': turn.role == 'assistant'
           ? 'Illustration of the scene.'
-          : turn.text.isEmpty
+          : text.isEmpty
           ? 'Describe the attachment.'
-          : turn.text,
+          : text,
     });
     for (final file in turn.files) {
       parts.addAll(await mediaParts(lib, project, file, s));
     }
     out.add({'role': 'user', 'content': parts});
   }
+  if (playerTask != null) out.add({'role': 'user', 'content': playerTask});
   return out;
 }

@@ -31,11 +31,13 @@ class SettingsPanel extends StatefulWidget {
     this.connectionFirst = false,
     this.folder,
     this.changeFolder,
+    this.managePlayers,
   });
   final Preferences source;
   final bool connectionFirst;
   final String Function()? folder;
   final Future<void> Function()? changeFolder;
+  final Future<void> Function()? managePlayers;
   @override
   State<SettingsPanel> createState() => _SettingsPanelState();
 }
@@ -424,14 +426,43 @@ class _SettingsPanelState extends State<SettingsPanel> {
               onChanged: (v) => setState(() => s.theme = v!),
             ),
             gap(),
-            TextFormField(
-              initialValue: s.player,
-              decoration: InputDecoration(
-                labelText: c.t('Ваше имя в истории', 'Your name in the story'),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.people_outline),
+              title: Text(c.t('Герои игрока', 'Player characters')),
+              subtitle: Text(
+                c.t(
+                  'Имена и квенты для всех приключений',
+                  'Names and backstories for every adventure',
+                ),
               ),
-              onChanged: (v) {
-                if (v.trim().isNotEmpty) s.player = v.trim();
-              },
+              trailing: const Icon(Icons.chevron_right),
+              onTap: widget.managePlayers,
+            ),
+            gap(),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(c.t('Помощник письма', 'Writing assistant')),
+              subtitle: Text(
+                c.t(
+                  '«Написать» и «Переписать» в меню поля сообщения',
+                  'Write and Rewrite in the message field menu',
+                ),
+              ),
+              value: s.writingTools,
+              onChanged: (v) => setState(() => s.writingTools = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(c.t('Автопредложения', 'Automatic suggestions')),
+              subtitle: Text(
+                c.t(
+                  'Предлагать ход от лица героя после ответа. Tab принимает текст.',
+                  'Suggest a player move after each reply. Press Tab to accept.',
+                ),
+              ),
+              value: s.autoSuggest,
+              onChanged: (v) => setState(() => s.autoSuggest = v),
             ),
             gap(),
             Text(

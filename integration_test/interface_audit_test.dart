@@ -226,12 +226,18 @@ void main() {
         isFalse,
       );
 
+      const personality =
+          '## Характер\n\n**Наблюдательный** архивариус.\n\nПомнит <i>каждую</i> встречу с {{user}}.';
       final archive = Archive()
         ..addFile(
           ArchiveFile.bytes(
             'Demo/Archivist.json',
             utf8.encode(
-              jsonEncode({'name': 'Архивариус', 'first_mes': 'Добрый вечер.'}),
+              jsonEncode({
+                'name': 'Архивариус',
+                'personality': personality,
+                'first_mes': 'Добрый вечер.',
+              }),
             ),
           ),
         );
@@ -252,15 +258,62 @@ void main() {
       await tester.pumpAndSettle();
       await tap(find.text('Archivist'));
       await waitFor(find.text('Новое приключение'));
+      await tap(find.byTooltip('Развернуть поле «Характер»'));
+      await capture('card-field');
+      await tap(find.byTooltip('Редактировать весь исходник'));
+      final expandedText = find.descendant(
+        of: find.byType(Scaffold).last,
+        matching: find.byType(TextField),
+      );
+      expect(
+        tester.widget<TextField>(expandedText).controller!.text,
+        personality,
+      );
+      await tester.enterText(expandedText, '$personality\n\nНе любит шум.');
+      await tap(find.byTooltip('Свернуть поле'));
       await tap(find.text('Создать'));
-      expect(lib.load().any((pr) => pr.character.name == 'Архивариус'), isTrue);
+      final imported = lib.load().singleWhere(
+        (pr) => pr.character.name == 'Архивариус',
+      );
+      expect(
+        imported.character.data['personality'],
+        '$personality\n\nНе любит шум.',
+      );
+
+      const png = String.fromEnvironment('FOLIO_TEST_CARD');
+      if (png.isNotEmpty) {
+        FileSelectorPlatform.instance = _CardPicker(png);
+        await tap(find.text(imported.title));
+        await tap(find.text('Импорт карточки'));
+        await waitFor(find.text('Новое приключение'));
+        await tap(find.byTooltip('Развернуть поле «Описание»'));
+        await tap(find.byTooltip('Редактировать весь исходник'));
+        final source = find.descendant(
+          of: find.byType(Scaffold).last,
+          matching: find.byType(TextField),
+        );
+        expect(
+          tester.widget<TextField>(source).controller!.text.trim(),
+          isNotEmpty,
+        );
+        await tap(find.byTooltip('Свернуть поле'));
+        await tap(find.text('Отмена'));
+      }
 
       size.value = const Size(700, 530);
       await tester.pumpAndSettle();
       await tap(find.byTooltip('Досье приключения'));
       await capture('compact-dossier');
+      await tap(find.byTooltip('Закрыть досье'));
+      await tap(find.byTooltip('Досье приключения'));
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
+      expect(
+        tester
+            .state<ScaffoldState>(find.byType(Scaffold).first)
+            .isEndDrawerOpen,
+        isFalse,
+      );
       await tap(find.byTooltip('Навигация'));
       await tap(find.text('Настройки'));
       await capture('settings-dark');

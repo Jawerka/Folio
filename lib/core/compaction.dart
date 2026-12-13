@@ -82,7 +82,7 @@ Future<StorySummary> compressStory(
   for (var i = prior?.end ?? 1; i < end; i++) {
     final turn = story.turns[i];
     final speaker = turn.role == 'user'
-        ? settings.player
+        ? turn.author ?? lib.playerFor(story).name
         : owner.character.name;
     await addText('#${i + 1} $speaker (${turn.role})\n${turn.text}');
     for (final file in turn.files) {

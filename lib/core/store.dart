@@ -118,10 +118,79 @@ class Library {
   Preferences loadPrefs() =>
       _prefs.existsSync() ? Preferences.from(_read(_prefs)) : Preferences();
   void savePrefs(Preferences s) => _write(_prefs, s.toJson());
+  File get _personasFile => File(p.join(root.path, 'personas.json'));
+  PersonaBook? _personas;
+  PersonaBook get personas => _loadPersonas();
+  PersonaBook _loadPersonas([String? oldPlayer]) {
+    if (_personas != null) return _personas!;
+    if (_personasFile.existsSync()) {
+      return _personas = PersonaBook.from(_read(_personasFile));
+    }
+    final first = PlayerPersona(newId(), oldPlayer ?? loadPrefs().player, '');
+    final book = PersonaBook([first], first.id, first.id);
+    savePersonas(book);
+    return book;
+  }
+
+  void savePersonas(PersonaBook book) {
+    _write(_personasFile, book.toJson());
+    _personas = book;
+  }
+
+  PlayerPersona playerFor(Story story) {
+    final pinned = story.persona;
+    return pinned == null
+        ? personas.original
+        : personas.lookup(pinned.id) ?? pinned;
+  }
+
+  void bindPlayer(Project owner, Story story, PlayerPersona next) {
+    if (!owner.stories.contains(story)) {
+      throw StateError('Story outside adventure');
+    }
+    final prior = story.persona;
+    final previous = playerFor(story);
+    final oldTurns = story.turns
+        .where((t) => t.role == 'user' && t.author == null)
+        .toList();
+    final first = story.turns.firstOrNull, originalText = first?.text;
+    for (final t in oldTurns) {
+      t.author = prior?.name ?? previous.name;
+    }
+    if (story.turns.length == 1 &&
+        first!.role == 'assistant' &&
+        first.previousText == null &&
+        first.files.isEmpty &&
+        [prior?.name, previous.name].whereType<String>().any(
+          (name) =>
+              originalText ==
+              owner.character.expand(owner.character.greeting, name),
+        )) {
+      first.text = owner.character.expand(owner.character.greeting, next.name);
+    }
+    story.persona = next;
+    try {
+      saveStory(owner, story);
+    } catch (_) {
+      story.persona = prior;
+      if (first != null) first.text = originalText!;
+      for (final t in oldTurns) {
+        t.author = null;
+      }
+      rethrow;
+    }
+  }
+
   List<Project> load() => _loadFrom(projectsDir);
   File _noDemo(Directory location) =>
       File(_checked(location, '.folio-no-demo'));
   List<Project> withStarter(List<Project> projects, String player) {
+    final book = _loadPersonas(player);
+    for (final project in projects) {
+      for (final story in project.stories.where((s) => s.persona == null)) {
+        bindPlayer(project, story, book.original);
+      }
+    }
     if (projects.isEmpty && !_noDemo(projectsDir).existsSync()) {
       projects.add(seed(player));
     }
@@ -199,8 +268,14 @@ class Library {
     return File(_checked(_sub(project, 'stories'), '${story.id}.json'));
   }
 
-  void saveStory(Project project, Story story) =>
-      _write(_storyFile(project, story), story.toJson());
+  void saveStory(Project project, Story story) {
+    final data = story.toJson();
+    final pinned = story.persona;
+    final current = pinned == null ? null : playerFor(story);
+    if (current != null) data['persona'] = current.toJson();
+    _write(_storyFile(project, story), data);
+    story.persona = current;
+  }
 
   Story deleteStory(
     Project project,
@@ -226,15 +301,22 @@ class Library {
     return index < stories.length ? stories[index] : stories.last;
   }
 
-  Story newStory(Project project, String title, String player) {
+  Story newStory(
+    Project project,
+    String title,
+    String player, {
+    PlayerPersona? asPlayer,
+  }) {
+    final persona = asPlayer ?? _loadPersonas(player).defaultProfile;
     final greeting = project.character.expand(
       project.character.greeting,
-      player,
+      persona.name,
     );
     final story = Story(
       newId(),
       title,
       greeting.trim().isEmpty ? [] : [Turn('assistant', greeting)],
+      persona: persona,
     );
     project.stories.add(story);
     try {

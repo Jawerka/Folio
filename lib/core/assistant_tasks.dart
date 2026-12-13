@@ -13,6 +13,43 @@ dynamic _jsonAnswer(String raw) {
 }
 
 final _cyrillic = RegExp(r'\p{Script=Cyrillic}', unicode: true);
+
+String playerWritingTask({
+  required String before,
+  required String selection,
+  required String after,
+  required String instruction,
+  required bool rewrite,
+  String previous = '',
+}) {
+  return [
+    rewrite
+        ? 'Propose three distinct rewrites of the selected passage for the player, varying wording, tone or length. Preserve its meaning unless asked otherwise.'
+        : 'Write one passage for insertion at the cursor in the player’s draft.',
+    'Return JSON {"items":[...]} containing only the proposed passages. The prefix and suffix are surrounding text and must not be repeated. Preserve the spacing needed at each boundary.',
+    jsonEncode({
+      'before': before,
+      'selected': selection,
+      'after': after,
+      'request': instruction,
+      if (previous.isNotEmpty) 'revise_this_version': previous,
+    }),
+  ].join('\n');
+}
+
+List<String> playerWritingOptions(String raw) {
+  final decoded = _jsonAnswer(raw);
+  if (decoded is! List) throw const FormatException('Expected writing options');
+  final options = decoded
+      .whereType<String>()
+      .where((s) => s.trim().isNotEmpty)
+      .toSet()
+      .take(3)
+      .toList();
+  if (options.isEmpty) throw const FormatException('Empty writing options');
+  return options;
+}
+
 // Keep Forge directives, delimiters and weights in the original prompt.
 final _sdSyntax = RegExp(
   r'<[a-zA-Z][\w-]*:[^<>\r\n]+>|__[^_\r\n]+(?:_[^_\r\n]+)*__|embedding:[^\s,()\[\]<>:|]+|\b(?:BREAK|AND)\b|\\[()\[\]\\]|[\[\](),:|\r\n]',
@@ -179,7 +216,10 @@ Future<FactBatch> extractBatch(
 ) async {
   final text = scene.turns
       .sublist(start, end)
-      .map((t) => '${t.role}: ${t.text}')
+      .map(
+        (t) =>
+            '${t.role == 'user' ? t.author ?? scene.persona?.name ?? 'user' : t.role}: ${t.text}',
+      )
       .join('\n');
   final previous = scene.memory.expand((b) => b.facts).toSet();
   final result = _jsonAnswer(

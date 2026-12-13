@@ -88,7 +88,9 @@ extension _Conversation on _StudioState {
     if (!retry && regenerate == null) {
       final text = editor.text.trim(), files = List.of(attachments);
       if (text.isEmpty && files.isEmpty) return;
-      target.turns.add(Turn('user', text, files: files));
+      target.turns.add(
+        Turn('user', text, files: files, author: lib.playerFor(target).name),
+      );
       try {
         lib.saveStory(owner, target);
       } catch (_) {
@@ -107,7 +109,10 @@ extension _Conversation on _StudioState {
         ? target.turns.length
         : target.turns.indexOf(regenerate);
     if (index < 0) return;
+    discardSuggestion();
+    if (!retry && regenerate == null) focus.requestFocus();
     final api = Api();
+    Turn? completed;
     refresh(() {
       replacing = regenerate;
       running = api;
@@ -140,8 +145,10 @@ extension _Conversation on _StudioState {
       if (running == api) {
         if (regenerate != null) {
           amend(owner, target, regenerate, responseText.value);
+          completed = regenerate;
         } else {
-          appendTurn(owner, target, Turn('assistant', responseText.value));
+          completed = Turn('assistant', responseText.value);
+          appendTurn(owner, target, completed);
         }
       }
     } catch (e) {
@@ -161,6 +168,17 @@ extension _Conversation on _StudioState {
         owner.memoryEvery > 0 &&
         target.turns.length - target.covered >= owner.memoryEvery) {
       await gather(owner, target, automatic: true);
+    }
+    if (mounted &&
+        completed != null &&
+        target.turns.lastOrNull == completed &&
+        selectedStory == target &&
+        selectedProject == owner &&
+        section == Section.chat &&
+        prefs.autoSuggest &&
+        editor.text.isEmpty &&
+        !busy) {
+      unawaited(suggestMove(owner, target));
     }
   }
 
@@ -435,7 +453,9 @@ extension _Conversation on _StudioState {
             children: [
               Flexible(
                 child: Text(
-                  user ? prefs.player : project.character.name,
+                  user
+                      ? turn.author ?? lib.playerFor(story).name
+                      : project.character.name,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: user ? context.ink : context.accent,
@@ -607,6 +627,21 @@ extension _Conversation on _StudioState {
                   Focus(
                     onKeyEvent: (node, e) {
                       if (e is KeyDownEvent &&
+                          ghostText.isNotEmpty &&
+                          !HardwareKeyboard.instance.isShiftPressed &&
+                          !HardwareKeyboard.instance.isControlPressed &&
+                          !HardwareKeyboard.instance.isAltPressed &&
+                          !HardwareKeyboard.instance.isMetaPressed) {
+                        if (e.logicalKey == LogicalKeyboardKey.tab) {
+                          acceptSuggestion();
+                          return KeyEventResult.handled;
+                        }
+                        if (e.logicalKey == LogicalKeyboardKey.escape) {
+                          discardSuggestion();
+                          return KeyEventResult.handled;
+                        }
+                      }
+                      if (e is KeyDownEvent &&
                           (e.logicalKey == LogicalKeyboardKey.enter ||
                               e.logicalKey == LogicalKeyboardKey.numpadEnter) &&
                           !HardwareKeyboard.instance.isShiftPressed &&
@@ -619,16 +654,23 @@ extension _Conversation on _StudioState {
                     child: TextField(
                       controller: editor,
                       focusNode: focus,
+                      contextMenuBuilder: writingMenu,
                       minLines: 1,
                       maxLines: 5,
                       style: TextStyle(fontSize: prefs.font - 1),
                       decoration: InputDecoration(
                         fillColor: Colors.transparent,
-                        hintText: t(
-                          'Продолжить историю…',
-                          'Continue the story…',
+                        hintMaxLines: ghostText.isEmpty ? 1 : 3,
+                        hintText: ghostText.isNotEmpty
+                            ? ghostText
+                            : t('Продолжить историю…', 'Continue the story…'),
+                        hintStyle: TextStyle(
+                          color: ghostText.isEmpty
+                              ? context.muted
+                              : Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xffa4a4a4)
+                              : const Color(0xff676767),
                         ),
-                        hintStyle: TextStyle(color: context.muted),
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 6,
                           vertical: 12,
@@ -669,6 +711,43 @@ extension _Conversation on _StudioState {
                             : () => guard(compressChat),
                       ),
                       const Spacer(),
+                      if (prefs.writingTools)
+                        PopupMenuButton<bool>(
+                          tooltip: t('Помощник письма', 'Writing assistant'),
+                          enabled: !busy,
+                          icon: const Icon(
+                            Icons.drive_file_rename_outline,
+                            size: 19,
+                          ),
+                          onSelected: (rewrite) => guard(
+                            () => assistDraft(
+                              context,
+                              editor,
+                              editor.selection,
+                              rewrite: rewrite,
+                            ),
+                          ),
+                          itemBuilder: (_) => [
+                            PopupMenuItem(
+                              value: false,
+                              child: Text(t('Написать', 'Write')),
+                            ),
+                            PopupMenuItem(
+                              value: true,
+                              enabled:
+                                  editor.selection.isValid &&
+                                  !editor.selection.isCollapsed,
+                              child: Text(t('Переписать', 'Rewrite')),
+                            ),
+                          ],
+                        ),
+                      ExpandTextButton(
+                        t('Черновик сообщения', 'Message draft'),
+                        editor,
+                        contextMenuBuilder: writingMenu,
+                        suggestion: suggestion,
+                        dismissSuggestion: discardSuggestion,
+                      ),
                       ToolIcon(
                         Icons.vertical_align_bottom_rounded,
                         t('К последнему сообщению', 'Jump to latest'),
@@ -746,10 +825,25 @@ extension _Conversation on _StudioState {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  t('Shift + Enter · новая строка', 'Shift + Enter · new line'),
-                  style: TextStyle(fontSize: 10, color: context.muted),
-                ),
+                if (ghostText.isNotEmpty)
+                  InkWell(
+                    onTap: acceptSuggestion,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Text(
+                        t('Tab · принять', 'Tab · accept'),
+                        style: TextStyle(fontSize: 11, color: context.muted),
+                      ),
+                    ),
+                  )
+                else
+                  Text(
+                    t(
+                      'Shift + Enter · новая строка',
+                      'Shift + Enter · new line',
+                    ),
+                    style: TextStyle(fontSize: 10, color: context.muted),
+                  ),
               ],
             ),
           ],
@@ -792,7 +886,7 @@ extension _Conversation on _StudioState {
             items: historyItems,
             appearance: (
               prefs.font,
-              prefs.player,
+              lib.playerFor(story).name,
               project.character.name,
               Localizations.localeOf(context),
               MediaQuery.textScalerOf(context),
@@ -890,7 +984,10 @@ extension _Conversation on _StudioState {
             ),
           ),
         ),
-        composer(),
+        ValueListenableBuilder<String>(
+          valueListenable: suggestion,
+          builder: (_, _, _) => composer(),
+        ),
       ],
     );
   }
@@ -973,6 +1070,11 @@ class _ImagePromptState extends State<_ImagePrompt> {
           maxLines: 7,
           decoration: InputDecoration(
             labelText: c.t('Описание для генератора', 'Image prompt'),
+            suffixIcon: ExpandTextButton(
+              c.t('Описание для генератора', 'Image prompt'),
+              text,
+              enabled: !busy,
+            ),
             helperText: c.t(
               'Русский текст будет переведён на английский для SD.',
               'Russian text is translated into English for SD.',
@@ -1032,6 +1134,7 @@ class _ImagePromptState extends State<_ImagePrompt> {
         if (error.isNotEmpty) SelectableText(error),
       ],
     ),
+    width: 1000,
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(c),
