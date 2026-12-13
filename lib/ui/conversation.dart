@@ -85,6 +85,11 @@ extension _Conversation on _StudioState {
   Future<void> send({bool retry = false, Turn? regenerate}) async {
     if (busy) return;
     final owner = project, target = story, s = Preferences.from(prefs.toJson());
+    final showReplyStart =
+        regenerate == null &&
+        scroll.hasClients &&
+        scroll.position.extentAfter <= 140;
+    final previousOffset = scroll.hasClients ? scroll.offset : null;
     if (!retry && regenerate == null) {
       final text = editor.text.trim(), files = List.of(attachments);
       if (text.isEmpty && files.isEmpty) return;
@@ -97,6 +102,7 @@ extension _Conversation on _StudioState {
         target.turns.removeLast();
         rethrow;
       }
+      writer.keep();
       editor.clear();
       drafts.remove(draftKey);
       pending.remove(draftKey);
@@ -109,17 +115,41 @@ extension _Conversation on _StudioState {
         ? target.turns.length
         : target.turns.indexOf(regenerate);
     if (index < 0) return;
+    writer.keep();
     discardSuggestion();
     if (!retry && regenerate == null) focus.requestFocus();
     final api = Api();
     Turn? completed;
     refresh(() {
+      if (regenerate == null) readingReply = showReplyStart ? index : null;
       replacing = regenerate;
       running = api;
       busyStory = storyKey(owner, target);
       responseText.value = '';
       activity = t('Пишет…', 'Writing…');
     });
+    if (showReplyStart) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            selectedStory != target ||
+            section != Section.chat ||
+            readingReply != index ||
+            !scroll.hasClients ||
+            !historyItems.isAttached ||
+            (scroll.offset - previousOffset!).abs() > 1) {
+          return;
+        }
+        final row = historyRow(target, index);
+        if (row < 0 || row >= historyItems.numberOfItems) return;
+        final start = historyItems.getOffsetToReveal(row, 0) - 12;
+        if (start.isFinite) {
+          final position = scroll.position;
+          scroll.jumpTo(
+            start.clamp(position.minScrollExtent, position.maxScrollExtent),
+          );
+        }
+      });
+    }
 
     try {
       final key = await prepareLlm(api, s);
@@ -157,6 +187,11 @@ extension _Conversation on _StudioState {
       api.close();
       if (running == api) {
         refresh(() {
+          if (selectedStory == target &&
+              readingReply == index &&
+              target.turns.length <= index) {
+            readingReply = null;
+          }
           replacing = null;
           running = null;
           busyStory = '';
@@ -198,6 +233,9 @@ extension _Conversation on _StudioState {
     }
     api.close();
     refresh(() {
+      if (selectedStory != null && readingReply == story.turns.length) {
+        readingReply = null;
+      }
       replacing = null;
       running = null;
       busyStory = '';
@@ -453,9 +491,10 @@ extension _Conversation on _StudioState {
             children: [
               Flexible(
                 child: Text(
-                  user
-                      ? turn.author ?? lib.playerFor(story).name
-                      : project.character.name,
+                  turn.author ??
+                      (user
+                          ? lib.playerFor(story).name
+                          : project.character.name),
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: user ? context.ink : context.accent,
@@ -585,15 +624,30 @@ extension _Conversation on _StudioState {
   }
 
   Widget composer() {
+    final moves = writer.active ? writer.moves : suggestion;
+    void accept() {
+      if (writer.active) {
+        writer.keep();
+        focus.requestFocus();
+      } else {
+        acceptSuggestion();
+      }
+    }
+
+    void dismiss() => writer.active ? writer.cancel() : discardSuggestion();
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(11),
+      borderSide: BorderSide(color: context.line),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 6, 20, 10),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 900),
+        constraints: const BoxConstraints(maxWidth: 1160),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              padding: const EdgeInsets.fromLTRB(10, 4, 8, 7),
+              padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
               decoration: BoxDecoration(
                 color: context.raised,
                 borderRadius: BorderRadius.circular(15),
@@ -624,159 +678,200 @@ extension _Conversation on _StudioState {
                         ],
                       ),
                     ),
-                  Focus(
-                    onKeyEvent: (node, e) {
-                      if (e is KeyDownEvent &&
-                          ghostText.isNotEmpty &&
-                          !HardwareKeyboard.instance.isShiftPressed &&
-                          !HardwareKeyboard.instance.isControlPressed &&
-                          !HardwareKeyboard.instance.isAltPressed &&
-                          !HardwareKeyboard.instance.isMetaPressed) {
-                        if (e.logicalKey == LogicalKeyboardKey.tab) {
-                          acceptSuggestion();
-                          return KeyEventResult.handled;
-                        }
-                        if (e.logicalKey == LogicalKeyboardKey.escape) {
-                          discardSuggestion();
-                          return KeyEventResult.handled;
-                        }
-                      }
-                      if (e is KeyDownEvent &&
-                          (e.logicalKey == LogicalKeyboardKey.enter ||
-                              e.logicalKey == LogicalKeyboardKey.numpadEnter) &&
-                          !HardwareKeyboard.instance.isShiftPressed &&
-                          !editor.value.composing.isValid) {
-                        guard(send);
-                        return KeyEventResult.handled;
-                      }
-                      return KeyEventResult.ignored;
+                  CallbackShortcuts(
+                    bindings: {
+                      if (writer.active)
+                        const SingleActivator(LogicalKeyboardKey.escape):
+                            dismiss,
+                      ...moves.shortcuts(accept, dismiss),
                     },
-                    child: TextField(
-                      controller: editor,
-                      focusNode: focus,
-                      contextMenuBuilder: writingMenu,
-                      minLines: 1,
-                      maxLines: 5,
-                      style: TextStyle(fontSize: prefs.font - 1),
-                      decoration: InputDecoration(
-                        fillColor: Colors.transparent,
-                        hintMaxLines: ghostText.isEmpty ? 1 : 3,
-                        hintText: ghostText.isNotEmpty
-                            ? ghostText
-                            : t('Продолжить историю…', 'Continue the story…'),
-                        hintStyle: TextStyle(
-                          color: ghostText.isEmpty
-                              ? context.muted
-                              : Theme.of(context).brightness == Brightness.dark
-                              ? const Color(0xffa4a4a4)
-                              : const Color(0xff676767),
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 12,
+                    child: Focus(
+                      onKeyEvent: (node, e) {
+                        if (e is KeyDownEvent &&
+                            (e.logicalKey == LogicalKeyboardKey.enter ||
+                                e.logicalKey ==
+                                    LogicalKeyboardKey.numpadEnter) &&
+                            !HardwareKeyboard.instance.isShiftPressed &&
+                            !editor.value.composing.isValid) {
+                          guard(send);
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: TextField(
+                        controller: editor,
+                        focusNode: focus,
+                        contextMenuBuilder: writingMenu,
+                        minLines: 1,
+                        maxLines: 5,
+                        style: TextStyle(fontSize: prefs.font - 1),
+                        decoration: InputDecoration(
+                          filled: true,
+                          fillColor: context.raised,
+                          enabledBorder: moves.count == 0
+                              ? border
+                              : border.copyWith(
+                                  borderSide: BorderSide(
+                                    color: context.accent,
+                                    width: 1.6,
+                                  ),
+                                ),
+                          focusedBorder: border.copyWith(
+                            borderSide: BorderSide(
+                              color: context.accent,
+                              width: 1.8,
+                            ),
+                          ),
+                          hintMaxLines: ghostText.isEmpty ? 1 : 3,
+                          hintText: ghostText.isNotEmpty
+                              ? ghostText
+                              : t('Продолжить историю…', 'Continue the story…'),
+                          hintStyle: TextStyle(
+                            color: ghostText.isEmpty
+                                ? context.muted
+                                : Theme.of(context).brightness ==
+                                      Brightness.dark
+                                ? const Color(0xffa4a4a4)
+                                : const Color(0xff676767),
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 10,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                  Row(
-                    children: [
-                      ToolIcon(
-                        Icons.attach_file_rounded,
-                        t(
-                          'Прикрепить изображение или видео',
-                          'Attach an image or video',
-                        ),
-                        () => guard(attach),
-                      ),
-                      ToolIcon(
-                        Icons.auto_awesome_outlined,
-                        t('Иллюстрировать сцену', 'Illustrate scene'),
-                        busy ? null : () => guard(generate),
-                      ),
-                      ToolIcon(
-                        Icons.compress_rounded,
-                        story.canCompress
-                            ? t('Сжать контекст', 'Compress context')
-                            : story.summary == null
-                            ? t(
-                                'Сжать контекст · нужно 4 сообщения',
-                                'Compress context · requires 4 messages',
-                              )
-                            : t(
-                                'Все предыдущие реплики уже сжаты',
-                                'Earlier messages are already compressed',
+                  const SizedBox(height: 4),
+                  LayoutBuilder(
+                    builder: (c, constraints) {
+                      final left = Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ToolIcon(
+                            Icons.attach_file_rounded,
+                            t(
+                              'Прикрепить изображение или видео',
+                              'Attach an image or video',
+                            ),
+                            () => guard(attach),
+                          ),
+                          ToolIcon(
+                            Icons.auto_awesome_outlined,
+                            t('Иллюстрировать сцену', 'Illustrate scene'),
+                            busy ? null : () => guard(generate),
+                          ),
+                          ToolIcon(
+                            Icons.compress_rounded,
+                            story.canCompress
+                                ? t('Сжать контекст', 'Compress context')
+                                : story.summary == null
+                                ? t(
+                                    'Сжать контекст · нужно 4 сообщения',
+                                    'Compress context · requires 4 messages',
+                                  )
+                                : t(
+                                    'Все предыдущие реплики уже сжаты',
+                                    'Earlier messages are already compressed',
+                                  ),
+                            busy || !story.canCompress
+                                ? null
+                                : () => guard(compressChat),
+                          ),
+                        ],
+                      );
+                      final right = Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (prefs.writingTools)
+                            ToolIcon(
+                              Icons.edit_rounded,
+                              t(
+                                'Помощник письма (Ctrl+Q)',
+                                'Writing assistant (Ctrl+Q)',
                               ),
-                        busy || !story.canCompress
-                            ? null
-                            : () => guard(compressChat),
-                      ),
-                      const Spacer(),
-                      if (prefs.writingTools)
-                        PopupMenuButton<bool>(
-                          tooltip: t('Помощник письма', 'Writing assistant'),
-                          enabled: !busy,
-                          icon: const Icon(
-                            Icons.drive_file_rename_outline,
-                            size: 19,
-                          ),
-                          onSelected: (rewrite) => guard(
-                            () => assistDraft(
-                              context,
-                              editor,
-                              editor.selection,
-                              rewrite: rewrite,
+                              busy ? null : () => writer.open(),
+                              color: context.ink,
                             ),
+                          ExpandTextButton(
+                            t('Черновик сообщения', 'Message draft'),
+                            editor,
+                            contextMenuBuilder: writingMenu,
+                            suggestion: suggestion,
+                            writer: prefs.writingTools ? writer : null,
+                            dismissSuggestion: discardSuggestion,
                           ),
-                          itemBuilder: (_) => [
-                            PopupMenuItem(
-                              value: false,
-                              child: Text(t('Написать', 'Write')),
+                          ToolIcon(
+                            Icons.vertical_align_bottom_rounded,
+                            t('К последнему сообщению', 'Jump to latest'),
+                            () => bottom(force: true),
+                          ),
+                          if (running != null && busyStory == draftKey)
+                            IconButton.filled(
+                              onPressed: () => guard(stop),
+                              tooltip: t('Остановить', 'Stop'),
+                              icon: const Icon(Icons.stop_rounded, size: 19),
+                            )
+                          else
+                            ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: editor,
+                              builder: (_, v, _) => IconButton.filled(
+                                onPressed:
+                                    busy ||
+                                        (v.text.trim().isEmpty &&
+                                            attachments.isEmpty)
+                                    ? null
+                                    : () => guard(send),
+                                tooltip: t('Отправить', 'Send'),
+                                icon: const Icon(
+                                  Icons.arrow_upward_rounded,
+                                  size: 20,
+                                ),
+                              ),
                             ),
-                            PopupMenuItem(
-                              value: true,
-                              enabled:
-                                  editor.selection.isValid &&
-                                  !editor.selection.isCollapsed,
-                              child: Text(t('Переписать', 'Rewrite')),
+                        ],
+                      );
+                      final center = MoveSuggestionBar(
+                        moves,
+                        focus: focus,
+                        accept: accept,
+                      );
+                      final width = constraints.maxWidth;
+                      if (moves.visible && width < 565) {
+                        return Column(
+                          children: [
+                            center,
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [left, right],
                             ),
                           ],
-                        ),
-                      ExpandTextButton(
-                        t('Черновик сообщения', 'Message draft'),
-                        editor,
-                        contextMenuBuilder: writingMenu,
-                        suggestion: suggestion,
-                        dismissSuggestion: discardSuggestion,
-                      ),
-                      ToolIcon(
-                        Icons.vertical_align_bottom_rounded,
-                        t('К последнему сообщению', 'Jump to latest'),
-                        () => bottom(force: true),
-                      ),
-                      if (running != null && busyStory == draftKey)
-                        IconButton.filled(
-                          onPressed: () => guard(stop),
-                          tooltip: t('Остановить', 'Stop'),
-                          icon: const Icon(Icons.stop_rounded, size: 19),
-                        )
-                      else
-                        ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: editor,
-                          builder: (_, v, _) => IconButton.filled(
-                            onPressed:
-                                busy ||
-                                    (v.text.trim().isEmpty &&
-                                        attachments.isEmpty)
-                                ? null
-                                : () => guard(send),
-                            tooltip: t('Отправить', 'Send'),
-                            icon: const Icon(
-                              Icons.arrow_upward_rounded,
-                              size: 20,
+                        );
+                      }
+                      if (moves.visible && width >= 640) {
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: left,
+                              ),
                             ),
-                          ),
-                        ),
-                    ],
+                            center,
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: right,
+                              ),
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [left, if (moves.visible) center, right],
+                      );
+                    },
                   ),
                 ],
               ),
@@ -825,25 +920,10 @@ extension _Conversation on _StudioState {
                   ),
                 ),
                 const SizedBox(width: 8),
-                if (ghostText.isNotEmpty)
-                  InkWell(
-                    onTap: acceptSuggestion,
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Text(
-                        t('Tab · принять', 'Tab · accept'),
-                        style: TextStyle(fontSize: 11, color: context.muted),
-                      ),
-                    ),
-                  )
-                else
-                  Text(
-                    t(
-                      'Shift + Enter · новая строка',
-                      'Shift + Enter · new line',
-                    ),
-                    style: TextStyle(fontSize: 10, color: context.muted),
-                  ),
+                Text(
+                  t('Shift + Enter · новая строка', 'Shift + Enter · new line'),
+                  style: TextStyle(fontSize: 10, color: context.muted),
+                ),
               ],
             ),
           ],
@@ -880,113 +960,184 @@ extension _Conversation on _StudioState {
     return Column(
       children: [
         Expanded(
-          child: HistoryScrollbar(
-            key: ObjectKey(story),
-            scroll: scroll,
-            items: historyItems,
-            appearance: (
-              prefs.font,
-              lib.playerFor(story).name,
-              project.character.name,
-              Localizations.localeOf(context),
-              MediaQuery.textScalerOf(context),
-              Theme.of(context).textTheme,
-            ),
-            rowVersions: rowVersions,
-            child: SuperListView.builder(
-              key: ValueKey(draftKey),
-              controller: scroll,
-              listController: historyItems,
-              extentPrecalculationPolicy: measureHistory,
-              primary: false,
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-              itemCount: rowVersions.length,
-              itemBuilder: (c, index) {
-                Widget part;
-                if (index == 0) {
-                  part = hero();
-                } else if (index == 1) {
-                  part = Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 17),
-                    child: Row(
-                      children: [
-                        Expanded(child: Divider(color: c.line)),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Text(
-                            story.turns.isEmpty
-                                ? t('Начало истории', 'Beginning of the story')
-                                : MaterialLocalizations.of(
-                                    c,
-                                  ).formatMediumDate(story.turns.first.time),
-                            style: TextStyle(fontSize: 10.5, color: c.muted),
-                          ),
-                        ),
-                        Expanded(child: Divider(color: c.line)),
-                      ],
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              LayoutBuilder(
+                builder: (_, viewport) {
+                  final anchor = readingReply;
+                  final anchoredRow =
+                      anchor != null &&
+                          (anchor == story.turns.length - 1 &&
+                                  story.turns.last.role == 'assistant' ||
+                              anchor == story.turns.length && showBusy)
+                      ? historyRow(story, anchor)
+                      : -1;
+                  final versions = [...rowVersions];
+                  if (anchoredRow >= 0 && anchoredRow < versions.length) {
+                    versions[anchoredRow] = (
+                      versions[anchoredRow],
+                      viewport.maxHeight,
+                    );
+                  }
+                  return HistoryScrollbar(
+                    key: ObjectKey(story),
+                    scroll: scroll,
+                    items: historyItems,
+                    appearance: (
+                      prefs.font,
+                      lib.playerFor(story).name,
+                      project.character.name,
+                      Localizations.localeOf(context),
+                      MediaQuery.textScalerOf(context),
+                      Theme.of(context).textTheme,
                     ),
-                  );
-                } else if (index == 3 && summary != null) {
-                  part = summaryNotice(summary);
-                } else if (index < entries.length + 2) {
-                  final turn = entries[index - 2] as Turn;
-                  part = turn == replacing
-                      ? ValueListenableBuilder<String>(
-                          valueListenable: responseText,
-                          builder: (_, text, _) => text.isEmpty
-                              ? bubble(turn)
-                              : bubble(
-                                  Turn(
-                                    turn.role,
-                                    text,
-                                    files: turn.files,
-                                    time: turn.time,
+                    rowVersions: versions,
+                    child: SuperListView.builder(
+                      key: ValueKey(draftKey),
+                      controller: scroll,
+                      listController: historyItems,
+                      extentPrecalculationPolicy: measureHistory,
+                      primary: false,
+                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+                      itemCount: rowVersions.length,
+                      itemBuilder: (c, index) {
+                        Widget part;
+                        if (index == 0) {
+                          part = hero();
+                        } else if (index == 1) {
+                          part = Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 17),
+                            child: Row(
+                              children: [
+                                Expanded(child: Divider(color: c.line)),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
                                   ),
-                                  streaming: true,
+                                  child: Text(
+                                    story.turns.isEmpty
+                                        ? t(
+                                            'Начало истории',
+                                            'Beginning of the story',
+                                          )
+                                        : MaterialLocalizations.of(
+                                            c,
+                                          ).formatMediumDate(
+                                            story.turns.first.time,
+                                          ),
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: c.muted,
+                                    ),
+                                  ),
                                 ),
-                        )
-                      : KeyedSubtree(key: ObjectKey(turn), child: bubble(turn));
-                } else if (retryable) {
-                  part = Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: () => guard(() => send(retry: true)),
-                      icon: const Icon(Icons.refresh, size: 15),
-                      label: Text(t('Получить ответ', 'Get a reply')),
+                                Expanded(child: Divider(color: c.line)),
+                              ],
+                            ),
+                          );
+                        } else if (index == 3 && summary != null) {
+                          part = summaryNotice(summary);
+                        } else if (index < entries.length + 2) {
+                          final turn = entries[index - 2] as Turn;
+                          part = turn == replacing
+                              ? ValueListenableBuilder<String>(
+                                  valueListenable: responseText,
+                                  builder: (_, text, _) => text.isEmpty
+                                      ? bubble(turn)
+                                      : bubble(
+                                          Turn(
+                                            turn.role,
+                                            text,
+                                            files: turn.files,
+                                            time: turn.time,
+                                            author: turn.author,
+                                          ),
+                                          streaming: true,
+                                        ),
+                                )
+                              : KeyedSubtree(
+                                  key: ObjectKey(turn),
+                                  child: bubble(turn),
+                                );
+                        } else if (retryable) {
+                          part = Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: () => guard(() => send(retry: true)),
+                              icon: const Icon(Icons.refresh, size: 15),
+                              label: Text(t('Получить ответ', 'Get a reply')),
+                            ),
+                          );
+                        } else {
+                          part = ValueListenableBuilder<String>(
+                            valueListenable: responseText,
+                            builder: (_, text, _) => text.isNotEmpty
+                                ? bubble(
+                                    Turn('assistant', text),
+                                    streaming: true,
+                                  )
+                                : Row(
+                                    children: [
+                                      const SizedBox.square(
+                                        dimension: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Text(activity),
+                                    ],
+                                  ),
+                          );
+                        }
+                        return Center(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: 900,
+                              minHeight: index == anchoredRow
+                                  ? (viewport.maxHeight - 20).clamp(
+                                      0.0,
+                                      double.infinity,
+                                    )
+                                  : 0,
+                            ),
+                            child: index == anchoredRow
+                                ? Align(
+                                    alignment: Alignment.topLeft,
+                                    heightFactor: 1,
+                                    child: part,
+                                  )
+                                : part,
+                          ),
+                        );
+                      },
                     ),
                   );
-                } else {
-                  part = ValueListenableBuilder<String>(
-                    valueListenable: responseText,
-                    builder: (_, text, _) => text.isNotEmpty
-                        ? bubble(Turn('assistant', text), streaming: true)
-                        : Row(
-                            children: [
-                              const SizedBox.square(
-                                dimension: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Text(activity),
-                            ],
+                },
+              ),
+              Positioned(
+                left: 20,
+                right: 20,
+                bottom: 0,
+                child: ListenableBuilder(
+                  listenable: writer,
+                  builder: (_, _) => writer.panelOpen
+                      ? Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 1160),
+                            child: WritingPromptPanel(writer, focus),
                           ),
-                  );
-                }
-                return Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 900),
-                    child: part,
-                  ),
-                );
-              },
-            ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            ],
           ),
         ),
-        ValueListenableBuilder<String>(
-          valueListenable: suggestion,
-          builder: (_, _, _) => composer(),
+        ListenableBuilder(
+          listenable: composerChanges,
+          builder: (_, _) => composer(),
         ),
       ],
     );

@@ -14,6 +14,7 @@ import 'memory_meter.dart';
 import 'history_scrollbar.dart';
 import 'card_editor.dart';
 import '../core/cards.dart';
+import '../core/chat_import.dart';
 import '../core/models.dart';
 import '../core/store.dart';
 import 'design.dart';
@@ -21,6 +22,8 @@ import 'settings.dart';
 import 'personas.dart';
 import 'text_dialog.dart';
 import 'text_editor.dart';
+import 'move_suggestions.dart';
+import 'inline_writer.dart';
 part 'conversation.dart';
 part 'library_views.dart';
 part 'memory_view.dart';
@@ -64,13 +67,18 @@ class _StudioState extends State<Studio> {
   final historyItems = ListController(),
       measureHistory = HistoryPrecalculation();
   final responseText = ValueNotifier('');
-  final suggestion = ValueNotifier('');
-  String get ghostText => suggestion.value;
+  late final suggestion = MoveSuggestions(
+    () => unawaited(suggestMove(project, story)),
+  );
+  String get ghostText => suggestion.current;
+  late final writer = InlineWriter(editor, discardSuggestion, generateWriting);
+  late final composerChanges = Listenable.merge([suggestion, writer]);
   Api? suggestionRequest;
   final drafts = <String, String>{}, pending = <String, List<Attachment>>{};
   bool inspector = true;
   bool relocating = false, memoryBusy = false, removingProject = false;
   Turn? replacing;
+  int? readingReply;
   ContextPlan? cachedPlan;
   ContextPlan get memoryPlan =>
       cachedPlan ??= planContext(lib, project, story, prefs);
@@ -140,6 +148,7 @@ class _StudioState extends State<Studio> {
     super.didUpdateWidget(old);
     cachedPlan = null;
     if (!identical(old.settings, prefs)) {
+      writer.cancel();
       discardSuggestion();
       unawaited(syncConnection());
     }
@@ -172,6 +181,7 @@ class _StudioState extends State<Studio> {
 
   @override
   void dispose() {
+    writer.dispose();
     discardSuggestion();
     suggestion.dispose();
     editor.removeListener(onDraftChanged);
@@ -259,10 +269,12 @@ class _StudioState extends State<Studio> {
   }
 
   void choose(Project next, Story nextStory) {
+    writer.cancel();
     discardSuggestion();
     if (selectedProject != null) drafts[draftKey] = editor.text;
     refresh(() {
       armedForDeletion = null;
+      readingReply = null;
       expandedSummary = null;
       selectedProject = next;
       documentCount = lib.documents(next).length;
@@ -277,9 +289,11 @@ class _StudioState extends State<Studio> {
   }
 
   void clearSelection() {
+    writer.cancel();
     discardSuggestion();
     selectedProject = null;
     selectedStory = null;
+    readingReply = null;
     armedForDeletion = null;
     expandedSummary = null;
     editor.clear();
@@ -289,6 +303,7 @@ class _StudioState extends State<Studio> {
   }
 
   void showSection(Section next) {
+    writer.cancel();
     discardSuggestion();
     refresh(() {
       armedForDeletion = null;
@@ -319,6 +334,7 @@ class _StudioState extends State<Studio> {
   }
 
   Future<void> playerPicker({bool forStory = true}) async {
+    writer.cancel();
     discardSuggestion();
     final scene = forStory ? selectedStory : null, owner = selectedProject;
     final next = await showDialog<PlayerPersona>(
@@ -459,6 +475,11 @@ class _StudioState extends State<Studio> {
                   child: Row(
                     children: [
                       Expanded(child: Caption(t('Истории', 'Stories'))),
+                      ToolIcon(
+                        Icons.file_download_outlined,
+                        t('Импорт чата SillyTavern', 'Import SillyTavern chat'),
+                        () => guard(importChat),
+                      ),
                       ToolIcon(
                         Icons.add_rounded,
                         t('Новая история', 'New story'),
@@ -768,33 +789,41 @@ class _StudioState extends State<Studio> {
                   child: Focus(autofocus: true, child: dossier(inDrawer: true)),
                 ),
               ),
-        body: Row(
-          children: [
-            if (!compact) ...[
-              SizedBox(width: 222, child: sidebar()),
-              VerticalDivider(width: 1, color: c.line),
-            ],
-            Expanded(
-              child: Column(
-                children: [
-                  toolbar(compact, wide),
-                  Expanded(
-                    child: switch (section) {
-                      Section.chat => conversation(),
-                      Section.world => worldView(),
-                      Section.lore => loreView(),
-                      Section.gallery => galleryView(),
-                      Section.memory => memoryView(),
-                    },
-                  ),
+        body: CallbackShortcuts(
+          bindings: section == Section.chat && prefs.writingTools && !busy
+              ? writer.shortcuts
+              : const {},
+          child: Focus(
+            autofocus: true,
+            child: Row(
+              children: [
+                if (!compact) ...[
+                  SizedBox(width: 222, child: sidebar()),
+                  VerticalDivider(width: 1, color: c.line),
                 ],
-              ),
+                Expanded(
+                  child: Column(
+                    children: [
+                      toolbar(compact, wide),
+                      Expanded(
+                        child: switch (section) {
+                          Section.chat => conversation(),
+                          Section.world => worldView(),
+                          Section.lore => loreView(),
+                          Section.gallery => galleryView(),
+                          Section.memory => memoryView(),
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                if (wide && inspector) ...[
+                  VerticalDivider(width: 1, color: c.line),
+                  SizedBox(width: 246, child: dossier()),
+                ],
+              ],
             ),
-            if (wide && inspector) ...[
-              VerticalDivider(width: 1, color: c.line),
-              SizedBox(width: 246, child: dossier()),
-            ],
-          ],
+          ),
         ),
       );
     },

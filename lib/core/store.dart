@@ -306,6 +306,7 @@ class Library {
     String title,
     String player, {
     PlayerPersona? asPlayer,
+    List<Turn>? importedTurns,
   }) {
     final persona = asPlayer ?? _loadPersonas(player).defaultProfile;
     final greeting = project.character.expand(
@@ -315,7 +316,8 @@ class Library {
     final story = Story(
       newId(),
       title,
-      greeting.trim().isEmpty ? [] : [Turn('assistant', greeting)],
+      importedTurns ??
+          (greeting.trim().isEmpty ? [] : [Turn('assistant', greeting)]),
       persona: persona,
     );
     project.stories.add(story);

@@ -171,7 +171,9 @@ extension _LibraryViews on _StudioState {
             message: target.title,
             excludeFromSemantics: true,
             child: NavItem(Icons.chat_bubble_outline_rounded, target.title, () {
-              choose(project, target);
+              if (section != Section.chat || target != selectedStory) {
+                choose(project, target);
+              }
               scaffold.currentState?.closeDrawer();
             }, selected: section == Section.chat && target == story),
           ),
@@ -226,36 +228,122 @@ extension _LibraryViews on _StudioState {
     drafts.remove(id);
   }
 
-  Future<void> addStory() async {
+  Future<void> importChat() async {
+    final owner = project;
+    final file = await openFile(
+      acceptedTypeGroups: [
+        const XTypeGroup(label: 'SillyTavern JSONL', extensions: ['jsonl']),
+      ],
+    );
+    if (file == null || !mounted || selectedProject != owner) return;
+    final path = file.path;
+    late final ImportedChat chat;
+    try {
+      chat = await Isolate.run(() => readSillyTavernChat(path));
+    } on ChatImportError catch (e) {
+      if (mounted) {
+        notify(
+          e.line == 0
+              ? t(
+                  'В файле нет игровых сообщений',
+                  'The file contains no story messages',
+                )
+              : t(
+                  'Ошибка формата в строке ${e.line}',
+                  'Invalid chat format on line ${e.line}',
+                ),
+        );
+      }
+      return;
+    }
+    if (!mounted || selectedProject != owner) return;
+    await addStory(
+      imported: chat,
+      title: p.basenameWithoutExtension(file.name),
+    );
+  }
+
+  Future<void> addStory({ImportedChat? imported, String title = ''}) async {
+    final owner = project;
     final book = lib.personas;
-    var player = book.defaultProfile;
+    var player =
+        book.profiles
+            .where(
+              (p) =>
+                  !p.archived &&
+                  p.name.toLowerCase() == imported?.player.toLowerCase(),
+            )
+            .firstOrNull ??
+        book.defaultProfile;
     final name = await askText(
       context,
-      t('Новая история', 'New story'),
+      imported == null
+          ? t('Новая история', 'New story')
+          : t('Импорт чата SillyTavern', 'Import SillyTavern chat'),
       t('Название истории', 'Story title'),
-      belowField: DropdownButtonFormField<PlayerPersona>(
-        initialValue: player,
-        isExpanded: true,
-        decoration: InputDecoration(
-          labelText: t('Герой игрока', 'Player character'),
-        ),
-        items: [
-          for (final p in book.profiles.where((p) => !p.archived))
-            DropdownMenuItem(
-              value: p,
-              child: Text(p.name, overflow: TextOverflow.ellipsis),
+      initial: title,
+      submitLabel: imported == null ? null : t('Импортировать', 'Import'),
+      belowField: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (imported != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: Text(
+                [
+                  t(
+                    'Приключение «${owner.title}» · сообщений: ${imported.turns.length}',
+                    '${owner.title} · ${imported.turns.length} messages',
+                  ),
+                  t(
+                    'Переносятся выбранные варианты реплик.',
+                    'The selected version of each message is imported.',
+                  ),
+                  if (imported.hidden > 0)
+                    t(
+                      'Скрытые сообщения пропущены: ${imported.hidden}.',
+                      'Hidden messages skipped: ${imported.hidden}.',
+                    ),
+                  if (imported.hasMedia)
+                    t(
+                      'Медиафайлы нужно прикрепить отдельно.',
+                      'Attach the media files separately.',
+                    ),
+                ].join('\n'),
+              ),
             ),
+          DropdownButtonFormField<PlayerPersona>(
+            initialValue: player,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: t('Герой игрока', 'Player character'),
+            ),
+            items: [
+              for (final p in book.profiles.where((p) => !p.archived))
+                DropdownMenuItem(
+                  value: p,
+                  child: Text(p.name, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (p) {
+              if (p != null) player = p;
+            },
+          ),
         ],
-        onChanged: (p) {
-          if (p != null) player = p;
-        },
       ),
     );
-    if (name != null) {
+    if (name != null && mounted && selectedProject == owner) {
       choose(
-        project,
-        lib.newStory(project, name, prefs.player, asPlayer: player),
+        owner,
+        lib.newStory(
+          owner,
+          name,
+          prefs.player,
+          asPlayer: player,
+          importedTurns: imported?.turns,
+        ),
       );
+      scaffold.currentState?.closeDrawer();
     }
   }
 

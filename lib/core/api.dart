@@ -418,7 +418,7 @@ ContextPlan planContext(
     for (var i = 0; i < stop; i++) {
       final turn = scene.turns[i];
       final record =
-          '[${scene.title} #${i + 1}] ${turn.role == 'user' ? turn.author ?? lib.playerFor(scene).name : turn.role}: ${turn.text} ${turn.files.map((f) => f.label).join(', ')}';
+          '[${scene.title} #${i + 1}] ${turn.author ?? (turn.role == 'user' ? lib.playerFor(scene).name : turn.role)}: ${turn.text} ${turn.files.map((f) => f.label).join(', ')}';
       final lower = record.toLowerCase(),
           matched = keywords.where(lower.contains).toSet();
       for (final term in matched) {
@@ -616,7 +616,9 @@ Future<List<Json>> buildMessages(
   final activeName = lib.playerFor(story).name;
   for (final turn in plan.recent) {
     final text =
-        turn.role == 'user' && turn.author != null && turn.author != activeName
+        turn.author != null &&
+            turn.author !=
+                (turn.role == 'user' ? activeName : project.character.name)
         ? '[${turn.author}]\n${turn.text}'
         : turn.text;
     if (turn.files.isEmpty) {
@@ -625,7 +627,7 @@ Future<List<Json>> buildMessages(
     }
     final parts = <Json>[];
     if (turn.role == 'assistant' && turn.text.isNotEmpty) {
-      out.add({'role': 'assistant', 'content': turn.text});
+      out.add({'role': 'assistant', 'content': text});
     }
     parts.add({
       'type': 'text',

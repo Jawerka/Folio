@@ -7,6 +7,7 @@ Future<String?> askText(
   String title,
   String label, {
   String initial = '',
+  String? submitLabel,
   int lines = 1,
   bool allowEmpty = false,
   Widget? belowField,
@@ -67,7 +68,7 @@ Future<String?> askText(
         ),
         FilledButton(
           onPressed: () => submit(c),
-          child: Text(c.t('Сохранить', 'Save')),
+          child: Text(submitLabel ?? c.t('Сохранить', 'Save')),
         ),
       ],
     ),

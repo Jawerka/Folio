@@ -218,7 +218,7 @@ Future<FactBatch> extractBatch(
       .sublist(start, end)
       .map(
         (t) =>
-            '${t.role == 'user' ? t.author ?? scene.persona?.name ?? 'user' : t.role}: ${t.text}',
+            '${t.author ?? (t.role == 'user' ? scene.persona?.name ?? 'user' : t.role)}: ${t.text}',
       )
       .join('\n');
   final previous = scene.memory.expand((b) => b.facts).toSet();

@@ -6,6 +6,8 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:markdown/markdown.dart' as md;
 import 'design.dart';
+import 'move_suggestions.dart';
+import 'inline_writer.dart';
 
 /// Only used for display. The card always retains the original source.
 String cardPreviewHtml(String source) {
@@ -365,7 +367,8 @@ Future<TextEditingValue> _expandText(
   TextEditingValue initial, {
   required bool sourceMode,
   EditableTextContextMenuBuilder? contextMenuBuilder,
-  ValueNotifier<String>? suggestion,
+  MoveSuggestions? suggestion,
+  InlineWriter? writer,
   VoidCallback? dismissSuggestion,
 }) async {
   var draft = initial.copyWith(composing: TextRange.empty);
@@ -377,6 +380,7 @@ Future<TextEditingValue> _expandText(
       sourceMode: sourceMode,
       contextMenuBuilder: contextMenuBuilder,
       suggestion: suggestion,
+      writer: writer,
       dismissSuggestion: dismissSuggestion,
       onChanged: (v) => draft = v,
     ),
@@ -393,11 +397,13 @@ class ExpandTextButton extends StatelessWidget {
     this.onChanged,
     this.contextMenuBuilder,
     this.suggestion,
+    this.writer,
     this.dismissSuggestion,
   });
   final String label;
   final TextEditingController controller;
-  final ValueNotifier<String>? suggestion;
+  final MoveSuggestions? suggestion;
+  final InlineWriter? writer;
   final VoidCallback? dismissSuggestion;
   final EditableTextContextMenuBuilder? contextMenuBuilder;
   final bool enabled;
@@ -415,9 +421,10 @@ class ExpandTextButton extends StatelessWidget {
               sourceMode: true,
               contextMenuBuilder: contextMenuBuilder,
               suggestion: suggestion,
+              writer: writer,
               dismissSuggestion: dismissSuggestion,
             );
-            if (!c.mounted) return;
+            if (!c.mounted || writer != null) return;
             final changed = controller.text != next.text;
             controller.value = next;
             if (changed) onChanged?.call(next.text);
@@ -490,13 +497,15 @@ class _FullField extends StatefulWidget {
     required this.sourceMode,
     this.contextMenuBuilder,
     this.suggestion,
+    this.writer,
     this.dismissSuggestion,
     required this.onChanged,
   });
   final String label;
   final TextEditingValue initial;
   final bool sourceMode;
-  final ValueNotifier<String>? suggestion;
+  final MoveSuggestions? suggestion;
+  final InlineWriter? writer;
   final VoidCallback? dismissSuggestion;
   final EditableTextContextMenuBuilder? contextMenuBuilder;
   final ValueChanged<TextEditingValue> onChanged;
@@ -505,15 +514,19 @@ class _FullField extends StatefulWidget {
 }
 
 class _FullFieldState extends State<_FullField> {
-  late final text = TextEditingController.fromValue(
-    widget.initial.copyWith(composing: TextRange.empty),
-  );
+  final focus = FocusNode();
+  late final text =
+      widget.writer?.editor ??
+      TextEditingController.fromValue(
+        widget.initial.copyWith(composing: TextRange.empty),
+      );
   late bool sourceMode = widget.sourceMode;
   @override
   void initState() {
     super.initState();
     text.addListener(report);
     widget.suggestion?.addListener(updateSuggestion);
+    widget.writer?.addListener(updateSuggestion);
   }
 
   void updateSuggestion() {
@@ -525,100 +538,290 @@ class _FullFieldState extends State<_FullField> {
     if (text.text.isNotEmpty) widget.dismissSuggestion?.call();
   }
 
+  void acceptSuggestion() {
+    if (widget.writer?.active == true) {
+      widget.writer!.keep();
+      focus.requestFocus();
+      return;
+    }
+    final value = widget.suggestion?.current ?? '';
+    if (value.isEmpty || text.text.isNotEmpty) return;
+    text.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    focus.requestFocus();
+  }
+
   @override
   void dispose() {
     text.removeListener(report);
     widget.suggestion?.removeListener(updateSuggestion);
-    text.dispose();
+    widget.writer?.removeListener(updateSuggestion);
+    focus.dispose();
+    if (widget.writer == null) text.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext c) => Dialog.fullscreen(
-    child: CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (sourceMode && (widget.suggestion?.value.isNotEmpty ?? false)) {
-            widget.dismissSuggestion?.call();
-          } else {
-            Navigator.pop(c);
-          }
+  Widget build(BuildContext c) {
+    final writing = widget.writer?.active == true;
+    final moves = writing ? widget.writer!.moves : widget.suggestion;
+    void dismiss() {
+      if (writing) {
+        widget.writer!.cancel();
+      } else {
+        widget.dismissSuggestion?.call();
+      }
+    }
+
+    return Dialog.fullscreen(
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              Navigator.pop(c),
+          if (sourceMode && widget.writer != null) ...widget.writer!.shortcuts,
+          if (sourceMode && writing)
+            const SingleActivator(LogicalKeyboardKey.escape): dismiss,
+          if (sourceMode && (writing || text.text.isEmpty) && moves != null)
+            ...moves.shortcuts(acceptSuggestion, dismiss),
         },
-        if (sourceMode &&
-            text.text.isEmpty &&
-            (widget.suggestion?.value.isNotEmpty ?? false))
-          const SingleActivator(LogicalKeyboardKey.tab): () {
-            final value = widget.suggestion!.value;
-            text.value = TextEditingValue(
-              text: value,
-              selection: TextSelection.collapsed(offset: value.length),
-            );
-          },
-      },
-      child: Scaffold(
-        appBar: AppBar(
-          automaticallyImplyLeading: false,
-          title: Text(widget.label, overflow: TextOverflow.ellipsis),
-          actions: [
-            ToolIcon(
-              sourceMode ? Icons.visibility_outlined : Icons.code,
-              sourceMode
-                  ? c.t('Показать оформление', 'Show formatting')
-                  : c.t('Редактировать весь исходник', 'Edit entire source'),
-              () => setState(() => sourceMode = !sourceMode),
-            ),
-            ToolIcon(
-              Icons.close_fullscreen,
-              c.t('Свернуть поле', 'Collapse field'),
-              () => Navigator.pop(c),
-            ),
-            const SizedBox(width: 12),
-          ],
-        ),
-        body: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1120),
-              child: sourceMode
-                  ? TextFormField(
-                      controller: text,
-                      contextMenuBuilder:
-                          widget.contextMenuBuilder ??
-                          (c, e) => AdaptiveTextSelectionToolbar.editableText(
-                            editableTextState: e,
-                          ),
-                      autofocus: true,
-                      expands: true,
-                      minLines: null,
-                      maxLines: null,
-                      textAlignVertical: TextAlignVertical.top,
-                      decoration: InputDecoration(
-                        labelText: c.t('Исходник', 'Source'),
-                        hintText: widget.suggestion?.value,
-                        hintMaxLines: 5,
-                        hintStyle: TextStyle(
-                          color: Theme.of(c).brightness == Brightness.dark
-                              ? const Color(0xffa4a4a4)
-                              : const Color(0xff676767),
-                        ),
-                        alignLabelWithHint: true,
-                      ),
-                    )
-                  : SingleChildScrollView(
-                      primary: false,
-                      child: _LiveBody(
-                        initial: text.text,
-                        label: widget.label,
-                        enabled: true,
-                        onChanged: (value) => text.text = value,
-                      ),
+        child: Scaffold(
+          bottomNavigationBar:
+              sourceMode &&
+                  (writing || text.text.isEmpty) &&
+                  (moves?.visible ?? false)
+              ? SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+                    child: MoveSuggestionBar(
+                      moves!,
+                      focus: focus,
+                      accept: acceptSuggestion,
                     ),
+                  ),
+                )
+              : null,
+          appBar: AppBar(
+            automaticallyImplyLeading: false,
+            title: Text(widget.label, overflow: TextOverflow.ellipsis),
+            actions: [
+              if (sourceMode && widget.writer != null)
+                ToolIcon(
+                  Icons.edit_rounded,
+                  c.t('Помощник письма (Ctrl+Q)', 'Writing assistant (Ctrl+Q)'),
+                  () => widget.writer!.open(),
+                ),
+              ToolIcon(
+                sourceMode ? Icons.visibility_outlined : Icons.code,
+                sourceMode
+                    ? c.t('Показать оформление', 'Show formatting')
+                    : c.t('Редактировать весь исходник', 'Edit entire source'),
+                () => setState(() => sourceMode = !sourceMode),
+              ),
+              ToolIcon(
+                Icons.close_fullscreen,
+                c.t('Свернуть поле', 'Collapse field'),
+                () => Navigator.pop(c),
+              ),
+              const SizedBox(width: 12),
+            ],
+          ),
+          body: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1120),
+                child: sourceMode
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (widget.writer?.panelOpen == true)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: WritingPromptPanel(widget.writer!, focus),
+                            ),
+                          Expanded(
+                            child: TextFormField(
+                              controller: text,
+                              focusNode: focus,
+                              contextMenuBuilder:
+                                  widget.contextMenuBuilder ??
+                                  (c, e) =>
+                                      AdaptiveTextSelectionToolbar.editableText(
+                                        editableTextState: e,
+                                      ),
+                              autofocus: true,
+                              expands: true,
+                              minLines: null,
+                              maxLines: null,
+                              textAlignVertical: TextAlignVertical.top,
+                              decoration: InputDecoration(
+                                labelText: c.t('Исходник', 'Source'),
+                                hintText: widget.suggestion?.current,
+                                hintMaxLines: 5,
+                                hintStyle: TextStyle(
+                                  color:
+                                      Theme.of(c).brightness == Brightness.dark
+                                      ? const Color(0xffa4a4a4)
+                                      : const Color(0xff676767),
+                                ),
+                                alignLabelWithHint: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : SingleChildScrollView(
+                        primary: false,
+                        child: _LiveBody(
+                          initial: text.text,
+                          label: widget.label,
+                          enabled: true,
+                          onChanged: (value) => text.text = value,
+                        ),
+                      ),
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
+}
+
+class WritingPromptPanel extends StatefulWidget {
+  const WritingPromptPanel(this.writer, this.returnFocus, {super.key});
+  final InlineWriter writer;
+  final FocusNode returnFocus;
+  @override
+  State<WritingPromptPanel> createState() => _WritingPromptPanelState();
+}
+
+class _WritingPromptPanelState extends State<WritingPromptPanel> {
+  final promptFocus = FocusNode();
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          !widget.writer.moves.loading) {
+        promptFocus.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    promptFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final writer = widget.writer, returnFocus = widget.returnFocus;
+    final label = writer.moves.count > 0
+        ? c.t('Уточнение', 'Refinement')
+        : c.t('Задание', 'Request');
+    void submit() {
+      if (!writer.canSubmit) return;
+      returnFocus.requestFocus();
+      writer.generate();
+    }
+
+    void cancel() {
+      writer.cancel();
+      returnFocus.requestFocus();
+    }
+
+    return Align(
+      alignment: Alignment.centerRight,
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 390),
+        child: Material(
+          key: const ValueKey('writing-prompt'),
+          color: c.raised,
+          elevation: 4,
+          shadowColor: Colors.black26,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: c.line),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CallbackShortcuts(
+                  bindings: {
+                    const SingleActivator(LogicalKeyboardKey.escape): cancel,
+                    const SingleActivator(LogicalKeyboardKey.enter): submit,
+                  },
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: writer.instruction,
+                          focusNode: promptFocus,
+                          minLines: 1,
+                          maxLines: 2,
+                          readOnly: writer.moves.loading,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => submit(),
+                          decoration: InputDecoration(
+                            labelText: label,
+                            isDense: true,
+                            suffixIcon: ExpandTextButton(
+                              label,
+                              writer.instruction,
+                              enabled: !writer.moves.loading,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: writer.instruction,
+                        builder: (_, _, _) => IconButton.filledTonal(
+                          tooltip: c.t(
+                            'Отправить задание',
+                            'Submit writing request',
+                          ),
+                          onPressed: writer.canSubmit ? submit : null,
+                          icon: const Icon(Icons.check_rounded, size: 20),
+                        ),
+                      ),
+                      ToolIcon(
+                        Icons.close_rounded,
+                        c.t('Отменить правку', 'Discard writing changes'),
+                        cancel,
+                      ),
+                    ],
+                  ),
+                ),
+                if (writer.error.isNotEmpty || writer.repeated)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      writer.repeated
+                          ? c.t(
+                              'Модель повторила вариант. Попробуйте уточнить задание.',
+                              'The model repeated a variant. Try refining the request.',
+                            )
+                          : writer.error,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.muted, fontSize: 12),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

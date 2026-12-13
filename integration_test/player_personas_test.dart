@@ -100,21 +100,34 @@ void main() {
       final suggestion = input.decoration!.hintText!;
       expect(suggestion.trim(), isNotEmpty);
       expect(input.controller!.text, isEmpty);
+      await tap(find.byTooltip('Предложить другой ход'));
+      await waitFor(find.text('2 / 2'));
+      final alternative = tester
+          .widget<TextField>(find.byType(TextField))
+          .decoration!
+          .hintText!;
+      expect(alternative, isNot(suggestion));
+      expect(input.controller!.text, isEmpty);
+      await tap(find.byTooltip('Предыдущий вариант'));
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).decoration!.hintText,
+        suggestion,
+      );
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pumpAndSettle();
       expect(input.controller!.text, suggestion);
       expect(story.turns, hasLength(3));
       await tester.enterText(find.byType(TextField), '');
-      await tap(find.byTooltip('Помощник письма'));
-      await tap(find.text('Написать'));
+      await tap(find.byTooltip('Помощник письма (Ctrl+Q)'));
       await tester.enterText(
         find.widgetWithText(TextField, 'Задание'),
         'Вставь только точный позывной моего героя из квенты.',
       );
-      await tap(find.text('Предложить'));
-      await waitFor(find.text('Вставить'));
-      await tap(find.text('Вставить'));
+      await tap(find.byTooltip('Отправить задание'));
+      await waitFor(find.text('Tab · принять'));
       expect(input.controller!.text.toUpperCase(), contains('ASTRA-947'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
       expect(story.turns, hasLength(3));
       await tap(find.byTooltip('Новая история'));
       await tester.enterText(find.byType(TextFormField), 'Другая сцена');

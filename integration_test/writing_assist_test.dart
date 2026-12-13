@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,8 +23,9 @@ void main() {
       final lib = Library(dir)..open();
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final calls = <List<dynamic>>[];
-      final lateGhost = Completer<void>();
+      Completer<void>? holdSuggestion;
       var suggestions = 0;
+      var nextMove = 'Я беру ключ.', failSuggestion = false;
       server.listen((r) async {
         try {
           final body = jsonDecode(await utf8.decoder.bind(r).join());
@@ -32,8 +35,13 @@ void main() {
           String result;
           if (task.contains('first person as the player')) {
             suggestions++;
-            if (suggestions > 2) await lateGhost.future;
-            result = 'Я беру ключ.';
+            result = nextMove;
+            if (holdSuggestion != null) await holdSuggestion!.future;
+            if (failSuggestion) {
+              r.response.statusCode = HttpStatus.serviceUnavailable;
+              await r.response.close();
+              return;
+            }
           } else if (task.contains('Propose three distinct')) {
             final refined = task.contains('revise_this_version');
             result = jsonEncode({
@@ -69,7 +77,9 @@ void main() {
         }
       });
       addTearDown(() async {
-        if (!lateGhost.isCompleted) lateGhost.complete();
+        if (holdSuggestion != null && !holdSuggestion!.isCompleted) {
+          holdSuggestion!.complete();
+        }
         await server.close(force: true);
         lib.close();
         dir.deleteSync(recursive: true);
@@ -82,6 +92,7 @@ void main() {
         ..model = 'test';
       final project = lib.seed('Player');
       final scene = project.stories.single;
+      final otherScene = lib.newStory(project, 'Вторая сцена', 'Player');
       final player = PlayerPersona('mira', 'Мира', 'BACKSTORY-947');
       lib.savePersonas(
         PersonaBook(
@@ -103,10 +114,31 @@ void main() {
       project.memoryEvery = 0;
       t.testTextInput.register();
       addTearDown(t.testTextInput.unregister);
+      final surface = GlobalKey();
       await t.pumpWidget(
-        Folio(lib: lib, prefs: prefs, projects: [project, other]),
+        RepaintBoundary(
+          key: surface,
+          child: Folio(lib: lib, prefs: prefs, projects: [project, other]),
+        ),
       );
       await t.pumpAndSettle();
+      Future<void> capture(String name) async {
+        const path = String.fromEnvironment('FOLIO_COMPOSER_PREVIEW');
+        if (path.isEmpty) return;
+        final render =
+            surface.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final image = await render.toImage();
+        try {
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File(
+            '$path/$name.png',
+          ).writeAsBytes(bytes!.buffer.asUint8List());
+        } finally {
+          image.dispose();
+        }
+      }
+
       Future<void> tap(Finder f) async {
         await t.ensureVisible(f.first);
         await t.pumpAndSettle();
@@ -123,7 +155,33 @@ void main() {
       }
 
       final input = find.byType(TextField);
-      TextEditingController editor() => t.widget<TextField>(input).controller!;
+      TextEditingController editor() =>
+          t.widget<TextField>(input.last).controller!;
+      Finder inExpanded(Finder f) =>
+          find.descendant(of: find.byType(Scaffold).last, matching: f);
+      String? hint() => t.widget<TextField>(input.last).decoration!.hintText;
+      final another = find.byTooltip('Generate another move');
+      final prev = find.byTooltip('Previous suggestion');
+      final next = find.byTooltip('Next suggestion');
+      Future<void> startHeld(Finder f) async {
+        holdSuggestion = Completer<void>();
+        final count = suggestions;
+        await t.tap(f);
+        await until(() => suggestions > count);
+      }
+
+      void releaseHeld() {
+        holdSuggestion!.complete();
+        holdSuggestion = null;
+      }
+
+      Future<void> alt(LogicalKeyboardKey key) async {
+        await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await t.sendKeyEvent(key);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await t.pumpAndSettle();
+      }
+
       Future<void> rightClick(int offset) async {
         final e = t.state<EditableTextState>(find.byType(EditableText).last);
         final render = e.renderEditable;
@@ -138,7 +196,7 @@ void main() {
         await t.pumpAndSettle();
       }
 
-      expect(find.byTooltip('Writing assistant'), findsNothing);
+      expect(find.byTooltip('Writing assistant (Ctrl+Q)'), findsNothing);
       await tap(find.text('Settings'));
       await tap(find.text('Writing assistant'));
       await tap(find.text('Automatic suggestions'));
@@ -148,33 +206,77 @@ void main() {
 
       await t.enterText(input, 'Я молчу здесь.');
       editor().selection = const TextSelection(baseOffset: 2, extentOffset: 7);
+      final composerRect = t.getRect(input);
+      Future<void> ctrlQ() async {
+        await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await t.sendKeyEvent(LogicalKeyboardKey.keyQ);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await t.pumpAndSettle();
+      }
+
+      await ctrlQ();
+      expect(find.byKey(const ValueKey('writing-prompt')), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
       await rightClick(5);
       await tap(find.text('Rewrite'));
-      await until(() => find.text('говорю').evaluate().isNotEmpty);
-      await tap(find.text('говорю'));
+      final submit = find.byTooltip('Submit writing request');
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('Rewrite'), findsNothing);
+      final panel = t.getRect(find.byKey(const ValueKey('writing-prompt')));
+      expect(panel.right, closeTo(composerRect.right, 12));
+      expect(panel.width, lessThanOrEqualTo(390));
+      expect(panel.height, lessThan(90));
+      expect(t.getRect(input.last), composerRect);
+      expect(t.getCenter(submit).dy, lessThan(t.getTopLeft(input.last).dy));
+      await capture('prompt');
+      await tap(submit);
+      expect(editor().text, 'Я кричу здесь.');
+      expect(find.text('1 / 3'), findsOneWidget);
+      await tap(next);
+      expect(editor().text, 'Я говорю здесь.');
+      await tap(find.byTooltip('Writing assistant (Ctrl+Q)'));
       await tap(find.byTooltip('Expand Refinement'));
       await t.enterText(find.byType(TextField).last, 'Тише');
       await tap(find.byTooltip('Collapse field'));
-      await tap(find.text('Try again'));
-      await until(() => find.text('шепчу').evaluate().isNotEmpty);
+      await tap(submit);
       expect(calls.last.last['content'], contains('говорю'));
       expect(calls.last.last['content'], contains('Тише'));
-      await tap(find.text('Replace'));
       expect(editor().text, 'Я шепчу здесь.');
+      expect(find.text('4 / 6'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pumpAndSettle();
+      expect(find.text('Tab · accept'), findsNothing);
       await rightClick(2);
       await tap(find.text('Write'));
       await tap(find.byTooltip('Expand Request'));
       await t.enterText(find.byType(TextField).last, 'Опиши находку');
       await tap(find.byTooltip('Collapse field'));
-      await tap(find.text('Generate'));
-      await until(() => find.text('Insert').evaluate().isNotEmpty);
-      await tap(find.text('Insert'));
+      await tap(submit);
       expect(editor().text, 'Я [ключ]шепчу здесь.');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(editor().text, 'Я шепчу здесь.');
       final unchanged = editor().text;
       await rightClick(1);
       await tap(find.text('Write'));
-      await tap(find.text('Cancel'));
+      await tap(find.byTooltip('Discard writing changes'));
       expect(editor().text, unchanged);
+      await tap(find.byTooltip('Expand Message draft'));
+      await ctrlQ();
+      expect(inExpanded(submit), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      await tap(inExpanded(find.byTooltip('Writing assistant (Ctrl+Q)')));
+      await t.enterText(
+        inExpanded(find.widgetWithText(TextField, 'Request')),
+        'Добавь находку.',
+      );
+      await tap(inExpanded(submit));
+      expect(editor().text, contains('[ключ]'));
+      await tap(find.byTooltip('Collapse field'));
+      expect(editor().text, contains('[ключ]'));
+      await tap(find.text('Tab · accept'));
       expect(scene.turns.length, 3);
       for (final m in calls) {
         final sent = jsonEncode(m);
@@ -193,37 +295,105 @@ void main() {
       expect(editor().text, isEmpty);
       expect(scene.turns.length, 5);
       expect(t.widget<TextField>(input).decoration!.hintText, 'Я беру ключ.');
+      await capture('variants');
+      final acceptY = t.getCenter(find.text('Tab · accept')).dy;
+      expect(
+        t.getCenter(find.byTooltip('Writing assistant (Ctrl+Q)')).dy,
+        closeTo(acceptY, 3),
+      );
+      expect(
+        t.getCenter(find.byTooltip('Attach an image or video')).dy,
+        closeTo(acceptY, 3),
+      );
+      nextMove = 'Я возвращаю ключ.';
+      await tap(another);
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(hint(), nextMove);
+      expect(editor().text, isEmpty);
+      expect(calls.last.last['content'], contains('Я беру ключ.'));
+      expect(
+        jsonEncode(calls.last.take(calls.last.length - 1).toList()),
+        isNot(contains('Я беру ключ.')),
+      );
+      await tap(another); // An exact repeat must not add another slot.
+      expect(find.text('2 / 2'), findsOneWidget);
+      failSuggestion = true;
+      await tap(another);
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(hint(), nextMove);
+      failSuggestion = false;
+      nextMove = 'Я осматриваю замок.';
+      await startHeld(another);
+      await t.tap(prev);
+      await t.pump();
+      expect(hint(), 'Я беру ключ.');
+      releaseHeld();
+      await until(() => find.text('1 / 3').evaluate().isNotEmpty);
+      expect(hint(), 'Я беру ключ.');
+      final callsBeforeBrowse = suggestions;
+      await tap(next);
+      await alt(LogicalKeyboardKey.arrowRight);
+      expect(hint(), nextMove);
+      await alt(LogicalKeyboardKey.arrowLeft);
+      expect(hint(), 'Я возвращаю ключ.');
+      expect(suggestions, callsBeforeBrowse);
+      await startHeld(another);
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      releaseHeld();
       await t.pumpAndSettle();
-      expect(editor().text, 'Я беру ключ.');
+      expect(editor().text, 'Я возвращаю ключ.');
       expect(scene.turns.length, 5);
       await tap(find.byTooltip('Send'));
       await until(() => find.text('Tab · accept').evaluate().isNotEmpty);
       await tap(find.byTooltip('Expand Message draft'));
       final expanded = t.widget<TextField>(find.byType(TextField).last);
-      expect(expanded.decoration!.hintText, 'Я беру ключ.');
+      expect(t.getSize(input.last).height, greaterThan(250));
+      expect(expanded.decoration!.hintText, nextMove);
+      expect(inExpanded(find.text('1 / 1')), findsOneWidget);
+      nextMove = 'Я жду у двери.';
+      await alt(LogicalKeyboardKey.keyR);
+      expect(hint(), nextMove);
+      await tap(inExpanded(prev));
+      expect(hint(), 'Я осматриваю замок.');
+      await tap(find.byTooltip('Collapse field'));
+      expect(hint(), 'Я осматриваю замок.');
+      expect(editor().text, isEmpty);
+      await tap(find.byTooltip('Expand Message draft'));
+      await tap(inExpanded(next));
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.pumpAndSettle();
-      expect(expanded.controller!.text, 'Я беру ключ.');
+      expect(editor().text, nextMove);
       await tap(find.byTooltip('Collapse field'));
-      expect(editor().text, 'Я беру ключ.');
+      expect(editor().text, nextMove);
       expect(scene.turns.length, 7);
-      await tap(find.byTooltip('Send'));
-      await until(() => suggestions == 3);
+      await startHeld(find.byTooltip('Send'));
       await t.enterText(input, 'Мой черновик');
-      lateGhost.complete();
+      releaseHeld();
       await t.pumpAndSettle();
       expect(editor().text, 'Мой черновик');
       expect(find.text('Tab · accept'), findsNothing);
       expect(scene.turns.length, 9);
+      await tap(find.byTooltip('Send'));
+      await until(() => find.text('Tab · accept').evaluate().isNotEmpty);
+      await startHeld(another);
+      await t.tap(find.byTooltip(otherScene.title));
+      await t.pump();
+      releaseHeld();
+      await t.pumpAndSettle();
+      expect(find.text('Tab · accept'), findsNothing);
+      await tap(find.byTooltip(scene.title));
+      expect(find.text('Tab · accept'), findsNothing);
+      expect(editor().text, isEmpty);
+      final callsBeforeDisabling = suggestions;
       await tap(find.text('Settings'));
       await tap(find.text('Writing assistant'));
       await tap(find.text('Automatic suggestions'));
       await tap(find.widgetWithText(FilledButton, 'Save'));
+      await t.enterText(input, 'Дальше');
       await tap(find.byTooltip('Send'));
-      await until(() => scene.turns.length == 11);
-      expect(suggestions, 3);
-      expect(find.byTooltip('Writing assistant'), findsNothing);
+      await until(() => scene.turns.length == 13);
+      expect(suggestions, callsBeforeDisabling);
+      expect(find.byTooltip('Writing assistant (Ctrl+Q)'), findsNothing);
       expect(t.takeException(), isNull);
     },
   );

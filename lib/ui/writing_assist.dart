@@ -2,8 +2,7 @@ part of 'studio.dart';
 
 extension _WritingAssist on _StudioState {
   void onDraftChanged() {
-    if (editor.text.isNotEmpty &&
-        (suggestionRequest != null || ghostText.isNotEmpty)) {
+    if (editor.text.isNotEmpty && suggestion.visible) {
       discardSuggestion();
     }
   }
@@ -11,7 +10,7 @@ extension _WritingAssist on _StudioState {
   void discardSuggestion() {
     suggestionRequest?.close();
     suggestionRequest = null;
-    suggestion.value = '';
+    suggestion.clear();
   }
 
   void acceptSuggestion() {
@@ -26,20 +25,36 @@ extension _WritingAssist on _StudioState {
   }
 
   Future<void> suggestMove(Project owner, Story scene) async {
-    discardSuggestion();
+    if (writer.active ||
+        suggestionRequest != null ||
+        !prefs.autoSuggest ||
+        editor.text.isNotEmpty ||
+        selectedProject != owner ||
+        selectedStory != scene ||
+        section != Section.chat) {
+      return;
+    }
     final api = Api();
     suggestionRequest = api;
+    final previous = suggestion.recent.toList();
+    suggestion.begin();
     try {
       final settings = Preferences.from(prefs.toJson());
       final key = await prepareLlm(api, settings);
       if (suggestionRequest != api) return;
+      final task = [
+        'Suggest one plausible next move in the first person as the player character. Use one or two short sentences. Return only the text to put in the player’s message. Do not include a speaker label or commentary.',
+        if (previous.isNotEmpty) ...[
+          'Offer a substantially different choice of action or dialogue. The following alternatives were only previewed and have not happened:',
+          for (final option in previous) '- $option',
+        ],
+      ].join('\n');
       final messages = await buildMessages(
         lib,
         owner,
         scene,
         settings,
-        playerTask:
-            'Suggest one plausible next move in the first person as the player character. Use one or two short sentences. Return only the text to put in the player’s message. Do not include a speaker label or commentary.',
+        playerTask: task,
       );
       if (suggestionRequest != api) return;
       final result =
@@ -52,11 +67,20 @@ extension _WritingAssist on _StudioState {
           selectedProject == owner &&
           selectedStory == scene &&
           section == Section.chat) {
-        suggestion.value = result;
+        if (result.isEmpty) throw const FormatException('Empty suggestion');
+        if (!suggestion.finish(result)) {
+          suggestion.showNotice(
+            t(
+              'Модель повторила прежний вариант. Можно запросить ещё один.',
+              'The model repeated a suggestion. You can try again.',
+            ),
+          );
+        }
       }
     } catch (e) {
       if (mounted && suggestionRequest == api) {
-        notify(
+        suggestion.finish();
+        suggestion.showNotice(
           '${t('Автопредложение недоступно', 'Suggestion unavailable')} · $e',
         );
       }
@@ -86,13 +110,9 @@ extension _WritingAssist on _StudioState {
       label: rewrite ? t('Переписать', 'Rewrite') : t('Написать', 'Write'),
       onPressed: () {
         field.hideToolbar();
-        guard(
-          () => assistDraft(
-            field.context,
-            controller,
-            rewrite ? selection : insertion,
-            rewrite: rewrite,
-          ),
+        writer.open(
+          selection: rewrite ? selection : insertion,
+          replace: rewrite,
         );
       },
     );
@@ -106,226 +126,22 @@ extension _WritingAssist on _StudioState {
     );
   }
 
-  Future<void> assistDraft(
-    BuildContext source,
-    TextEditingController controller,
-    TextSelection selection, {
-    required bool rewrite,
-  }) async {
-    if (!prefs.writingTools || busy) return;
-    final owner = project, scene = story, original = controller.text;
-    final range = selection.isValid
-        ? selection
-        : TextSelection.collapsed(offset: original.length);
-    if (range.end > original.length || (rewrite && range.isCollapsed)) return;
-    final start = rewrite ? range.start : range.extentOffset;
-    final end = rewrite ? range.end : start;
-    discardSuggestion();
-    final result = await showDialog<String>(
-      context: source,
-      builder: (_) => _WritingSheet(
-        rewrite: rewrite,
-        selected: original.substring(start, end),
-        generate: (api, instruction, previous) async {
-          final settings = Preferences.from(prefs.toJson());
-          final key = await prepareLlm(api, settings);
-          final task = playerWritingTask(
-            before: original.substring(0, start),
-            selection: original.substring(start, end),
-            after: original.substring(end),
-            instruction: instruction,
-            previous: previous,
-            rewrite: rewrite,
-          );
-          final messages = await buildMessages(
-            lib,
-            owner,
-            scene,
-            settings,
-            draft: '$original\n$instruction',
-            playerTask: task,
-          );
-          return playerWritingOptions(
-            await api.stringList(settings, key, messages),
-          );
-        },
-      ),
+  Future<List<String>> generateWriting(
+    Api api,
+    String task,
+    String draft,
+  ) async {
+    final owner = project, scene = story;
+    final settings = Preferences.from(prefs.toJson());
+    final key = await prepareLlm(api, settings);
+    final messages = await buildMessages(
+      lib,
+      owner,
+      scene,
+      settings,
+      draft: draft,
+      playerTask: task,
     );
-    if (result == null ||
-        !mounted ||
-        !source.mounted ||
-        scene != selectedStory ||
-        owner != selectedProject ||
-        original != controller.text) {
-      return;
-    }
-    controller.value = TextEditingValue(
-      text: original.replaceRange(start, end, result),
-      selection: TextSelection.collapsed(offset: start + result.length),
-    );
-  }
-}
-
-class _WritingSheet extends StatefulWidget {
-  const _WritingSheet({
-    required this.rewrite,
-    required this.selected,
-    required this.generate,
-  });
-  final bool rewrite;
-  final String selected;
-  final Future<List<String>> Function(Api, String, String) generate;
-  @override
-  State<_WritingSheet> createState() => _WritingSheetState();
-}
-
-class _WritingSheetState extends State<_WritingSheet> {
-  final request = TextEditingController();
-  List<String> options = [];
-  int chosen = 0;
-  String error = '';
-  Api? pending;
-  @override
-  void initState() {
-    super.initState();
-    if (widget.rewrite) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) generate();
-      });
-    }
-  }
-
-  Future<void> generate() async {
-    if (pending != null ||
-        (!widget.rewrite && request.text.trim().isEmpty && options.isEmpty)) {
-      return;
-    }
-    final api = Api();
-    setState(() {
-      pending = api;
-      error = '';
-    });
-    try {
-      final result = await widget.generate(
-        api,
-        request.text.trim(),
-        options.isEmpty ? '' : options[chosen],
-      );
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-      setState(() {
-        options = result;
-        chosen = 0;
-      });
-    } catch (e) {
-      if (mounted) setState(() => error = e.toString());
-    } finally {
-      api.close();
-      if (mounted) setState(() => pending = null);
-    }
-  }
-
-  @override
-  void dispose() {
-    pending?.close();
-    request.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext c) {
-    final waiting = pending != null;
-    final label = options.isEmpty
-        ? c.t('Задание', 'Request')
-        : c.t('Уточнение', 'Refinement');
-    return Sheet(
-      widget.rewrite ? c.t('Переписать', 'Rewrite') : c.t('Написать', 'Write'),
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (widget.rewrite) ...[
-            Text(
-              c.t('Выделенный фрагмент', 'Selected passage'),
-              style: TextStyle(color: c.muted),
-            ),
-            const SizedBox(height: 4),
-            SelectableText(widget.selected, maxLines: 4),
-            const SizedBox(height: 16),
-          ],
-          if (options.isNotEmpty) ...[
-            for (final (i, option) in options.indexed)
-              ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                selected: chosen == i,
-                onTap: waiting ? null : () => setState(() => chosen = i),
-                leading: Icon(
-                  chosen == i
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_unchecked,
-                ),
-                title: Text(option),
-              ),
-            const SizedBox(height: 12),
-          ],
-          TextField(
-            controller: request,
-            autofocus: !widget.rewrite,
-            minLines: 2,
-            maxLines: 6,
-            readOnly: waiting,
-            decoration: InputDecoration(
-              labelText: label,
-              alignLabelWithHint: true,
-              suffixIcon: ExpandTextButton(label, request, enabled: !waiting),
-            ),
-          ),
-          if (waiting)
-            const Padding(
-              padding: EdgeInsets.only(top: 12),
-              child: LinearProgressIndicator(),
-            ),
-          if (error.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: SelectableText(
-                error,
-                style: TextStyle(color: Theme.of(c).colorScheme.error),
-              ),
-            ),
-        ],
-      ),
-      width: 900,
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(c),
-          child: Text(c.t('Отмена', 'Cancel')),
-        ),
-        ValueListenableBuilder<TextEditingValue>(
-          valueListenable: request,
-          builder: (_, v, _) => OutlinedButton(
-            onPressed:
-                waiting ||
-                    (!widget.rewrite &&
-                        v.text.trim().isEmpty &&
-                        options.isEmpty)
-                ? null
-                : generate,
-            child: Text(
-              options.isEmpty
-                  ? c.t('Предложить', 'Generate')
-                  : c.t('Ещё вариант', 'Try again'),
-            ),
-          ),
-        ),
-        if (options.isNotEmpty)
-          FilledButton(
-            onPressed: waiting ? null : () => Navigator.pop(c, options[chosen]),
-            child: Text(
-              widget.rewrite
-                  ? c.t('Заменить', 'Replace')
-                  : c.t('Вставить', 'Insert'),
-            ),
-          ),
-      ],
-    );
+    return playerWritingOptions(await api.stringList(settings, key, messages));
   }
 }

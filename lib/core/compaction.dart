@@ -81,9 +81,11 @@ Future<StorySummary> compressStory(
   if (prior != null) await addText('Existing summary:\n${prior.text}');
   for (var i = prior?.end ?? 1; i < end; i++) {
     final turn = story.turns[i];
-    final speaker = turn.role == 'user'
-        ? turn.author ?? lib.playerFor(story).name
-        : owner.character.name;
+    final speaker =
+        turn.author ??
+        (turn.role == 'user'
+            ? lib.playerFor(story).name
+            : owner.character.name);
     await addText('#${i + 1} $speaker (${turn.role})\n${turn.text}');
     for (final file in turn.files) {
       await addText('${file.label}\n${file.prompt}');

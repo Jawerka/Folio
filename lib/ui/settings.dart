@@ -380,10 +380,13 @@ class _SettingsPanelState extends State<SettingsPanel> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.folder_open_outlined),
                 title: Text(c.t('Папка приключений', 'Adventures folder')),
-                subtitle: Text(
-                  widget.folder!(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                subtitle: Tooltip(
+                  message: widget.folder!(),
+                  child: Text(
+                    widget.folder!(),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 trailing: const Icon(Icons.drive_file_move_outline),
                 onTap: working || widget.changeFolder == null
@@ -445,8 +448,8 @@ class _SettingsPanelState extends State<SettingsPanel> {
               title: Text(c.t('Помощник письма', 'Writing assistant')),
               subtitle: Text(
                 c.t(
-                  '«Написать» и «Переписать» в меню поля сообщения',
-                  'Write and Rewrite in the message field menu',
+                  'Ctrl+Q в поле сообщения. Выделите текст, чтобы переписать его.',
+                  'Press Ctrl+Q in the message field. Select text to rewrite it.',
                 ),
               ),
               value: s.writingTools,
@@ -487,7 +490,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
               ),
             ),
           ],
-          if (note.isNotEmpty)
+          if (network && note.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 12),
               child: SelectableText(note, style: TextStyle(color: c.accent)),

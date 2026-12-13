@@ -1,8 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:folio/core/models.dart';
 import 'package:folio/core/store.dart';
@@ -10,6 +13,136 @@ import 'package:folio/main.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  FlutterSecureStorage.setMockInitialValues({});
+  testWidgets(
+    'Anchor the start of one reply and preserve a manual reading position',
+    (t) async {
+      final dir = Directory.systemTemp.createTempSync('folio-reading-');
+      final lib = Library(dir)..open();
+      final project = lib.seed('Игрок')..memoryEvery = 0;
+      final story = project.stories.single;
+      for (var i = 0; i < 30; i++) {
+        story.turns.add(
+          Turn(i.isEven ? 'user' : 'assistant', 'Пост $i в старой истории.'),
+        );
+      }
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final requests = StreamIterator(server);
+      addTearDown(() async {
+        await requests.cancel();
+        await server.close(force: true);
+        lib.close();
+        dir.deleteSync(recursive: true);
+      });
+      final prefs = Preferences();
+      prefs.connection
+        ..url = 'http://127.0.0.1:${server.port}/v1'
+        ..autoContext = false
+        ..autoModel = false
+        ..model = 'scroll-test';
+      await t.pumpWidget(Folio(lib: lib, prefs: prefs, projects: [project]));
+      await t.pumpAndSettle();
+      final history = find.byKey(ValueKey('${project.id}/${story.id}'));
+      final scroll = t.widget<ScrollView>(history).controller!;
+      final viewport = t.getRect(history);
+      Future<HttpResponse> send() async {
+        final count = story.turns.length;
+        await t.tap(find.byType(TextField));
+        await t.enterText(find.byType(TextField), 'Продолжай');
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pump();
+        expect(
+          story.turns.length,
+          count + 1,
+          reason: 'Enter submits the new turn',
+        );
+        expect(
+          await requests.moveNext().timeout(const Duration(seconds: 10)),
+          isTrue,
+        );
+        final request = requests.current;
+        await request.drain<void>();
+        return request.response
+          ..bufferOutput = false
+          ..headers.contentType = ContentType(
+            'text',
+            'event-stream',
+            charset: 'utf-8',
+          );
+      }
+
+      Future<void> token(HttpResponse response, String text) async {
+        response.write(
+          'data: ${jsonEncode({
+            'choices': [
+              {
+                'delta': {'content': text},
+              },
+            ],
+          })}\n\n',
+        );
+        await response.flush();
+        await t.pump(const Duration(milliseconds: 80));
+        await t.pump();
+      }
+
+      Future<void> finish(HttpResponse response) async {
+        response.write('data: [DONE]\n\n');
+        await response.close();
+        final deadline = DateTime.now().add(const Duration(seconds: 10));
+        while (story.turns.last.role != 'assistant' &&
+            DateTime.now().isBefore(deadline)) {
+          await t.pump(const Duration(milliseconds: 50));
+        }
+        expect(
+          story.turns.last.role,
+          'assistant',
+          reason: 'The complete streamed reply was saved.',
+        );
+        await t.pumpAndSettle();
+      }
+
+      await t.tap(find.byTooltip('К последнему сообщению'));
+      await t.pumpAndSettle();
+      final response = await send();
+      await token(response, 'Начало длинного ответа.');
+      final first = find
+          .text('Начало длинного ответа.', findRichText: true)
+          .first;
+      expect(
+        t.getTopLeft(first).dy,
+        inInclusiveRange(viewport.top, viewport.top + 95),
+      );
+      final start = scroll.offset;
+      await token(
+        response,
+        '\n\n${'Дорога к маяку скрывается в тумане. ' * 150}',
+      );
+      expect(scroll.offset, closeTo(start, 1));
+      expect(scroll.position.extentAfter, greaterThan(140));
+      await t.sendEventToBinding(
+        PointerScrollEvent(
+          kind: PointerDeviceKind.mouse,
+          position: viewport.center,
+          scrollDelta: const Offset(0, -250),
+        ),
+      );
+      await t.pump();
+      final reading = scroll.offset;
+      expect(reading, lessThan(start));
+      await t.tap(find.text(story.title).first);
+      await t.pump();
+      expect(scroll.offset, closeTo(reading, 1));
+      await token(response, '\n\nПоследний абзац.');
+      await finish(response);
+      expect(scroll.offset, closeTo(reading, 1));
+      final next = await send();
+      await token(next, 'Новый ответ.');
+      await finish(next);
+      expect(scroll.offset, closeTo(reading, 1));
+      expect(story.turns.last.text, 'Новый ответ.');
+    },
+  );
   testWidgets('Scroll a long conversation with the wheel and scrollbar thumb', (
     tester,
   ) async {

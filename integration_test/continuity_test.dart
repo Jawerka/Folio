@@ -80,9 +80,18 @@ void main() {
       }
 
       Future<void> menu(Turn turn, String action) async {
+        final row = find.byKey(ObjectKey(turn));
+        if (row.evaluate().isEmpty) {
+          final history = find.byKey(ValueKey('${project.id}/${scene.id}'));
+          final list = find
+              .descendant(of: history, matching: find.byType(Scrollable))
+              .first;
+          await tester.scrollUntilVisible(row, -240, scrollable: list);
+          await tester.pumpAndSettle();
+        }
         await tap(
           find.descendant(
-            of: find.byKey(ObjectKey(turn)),
+            of: row,
             matching: find.byTooltip('Действия с постом'),
           ),
         );

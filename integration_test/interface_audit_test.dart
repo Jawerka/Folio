@@ -280,6 +280,40 @@ void main() {
         '$personality\n\nНе любит шум.',
       );
 
+      final export = File(p.join(folder.path, 'Старый маяк.jsonl'))
+        ..writeAsStringSync(
+          [
+            '{"user_name":"unused","character_name":"unused","chat_metadata":{}}',
+            '{"is_user":true,"name":"Игрок","mes":"Я у маяка."}',
+            '{"is_user":false,"name":"Смотритель","mes":"Вижу огни."}',
+          ].join('\n'),
+        );
+      FileSelectorPlatform.instance = _CardPicker(export.path);
+      await tap(find.byTooltip('Импорт чата SillyTavern'));
+      await waitFor(find.text('Импортировать'));
+      await tap(find.text('Отмена'));
+      expect(
+        lib
+            .load()
+            .expand((p) => p.stories)
+            .where((s) => s.title == 'Старый маяк'),
+        isEmpty,
+      );
+      await tap(find.byTooltip('Импорт чата SillyTavern'));
+      await waitFor(find.text('Импортировать'));
+      await tap(find.text('Импортировать'));
+      final migrated = lib
+          .load()
+          .singleWhere((p) => p.id == imported.id)
+          .stories
+          .last;
+      expect(migrated.title, 'Старый маяк');
+      expect(migrated.turns.map((t) => t.text), ['Я у маяка.', 'Вижу огни.']);
+      expect(find.text('Смотритель'), findsOneWidget);
+      expect(
+        lib.load().singleWhere((p) => p.id == project.id).stories.length,
+        1,
+      );
       const png = String.fromEnvironment('FOLIO_TEST_CARD');
       if (png.isNotEmpty) {
         FileSelectorPlatform.instance = _CardPicker(png);

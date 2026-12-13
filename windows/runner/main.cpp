@@ -5,6 +5,24 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+// Virtual keyboards can send virtual-key events without scan codes. Flutter
+// uses the scan code to track held keys, including shortcut modifiers.
+void FillMissingScanCode(MSG& message) {
+  if ((message.message != WM_KEYDOWN && message.message != WM_KEYUP &&
+       message.message != WM_SYSKEYDOWN && message.message != WM_SYSKEYUP) ||
+      (message.lParam & 0x00ff0000) != 0 || message.wParam == VK_PACKET) {
+    return;
+  }
+  const UINT scan = MapVirtualKeyW(static_cast<UINT>(message.wParam),
+                                   MAPVK_VK_TO_VSC_EX);
+  message.lParam |= static_cast<LPARAM>(scan & 0xff) << 16;
+  if ((scan & 0xff00) == 0xe000) {
+    message.lParam |= 1L << 24;
+  }
+}
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Attach to console when present (e.g., 'flutter run') or create a
@@ -34,6 +52,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
+    FillMissingScanCode(msg);
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }
